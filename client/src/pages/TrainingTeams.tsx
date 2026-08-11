@@ -9,8 +9,8 @@ import { trpc } from "@/lib/trpc";
 import { buildTeamJoinUrl, createTeamJoinQrDataUrl } from "@/lib/joinCodeQr";
 import { buildTeamDetailReportCsv } from "@/lib/teamDetailReports";
 import { buildTeamsCsv, filterAndSortTeams, type ReadinessFilter, readinessText, type SortOption, type Team } from "@/lib/teamReports";
-import { BarChart3, CheckCircle2, CircleAlert, ClipboardList, Copy, Download, FileText, Filter, KeyRound, LockKeyhole, Plus, Printer, QrCode, RotateCcw, Search, ShieldCheck, SlidersHorizontal, UsersRound, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { BarChart3, BellRing, CheckCircle2, CircleAlert, ClipboardList, Copy, Download, FileText, Filter, KeyRound, LockKeyhole, Plus, Printer, QrCode, RotateCcw, Search, ShieldCheck, SlidersHorizontal, UsersRound, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 type JoinCode = { id: number; groupId: number; code: string; maxUses: number | null; usedCount: number; expiresAt: Date | null; isActive: boolean };
@@ -18,17 +18,20 @@ type JoinCodeAuditAction = "join_code_created" | "join_code_revoked" | "join_cod
 type JoinCodeAudit = { id: number; action: JoinCodeAuditAction; groupId: number | null; joinCodeId: number | null; createdAt: Date };
 type TeamReport = {
   generatedAt: Date;
+  period: { startDate: string | null; endDate: string | null };
   team: Team;
   joinCodeActivity: { issuedCount: number; activeCount: number; usedCount: number };
   privacyNotice: string;
 };
 type QrDialogState = { code: string; teamName: string; joinUrl: string };
+type JoinCodeExpiryAlert = { id: number; groupId: number; groupName: string; expiresAt: Date; daysRemaining: number };
 
 const readinessClass = (score: number | null) => score === null ? "bg-slate-100 text-slate-600" : score >= 75 ? "bg-emerald-100 text-emerald-800" : score >= 60 ? "bg-amber-100 text-amber-800" : "bg-rose-100 text-rose-800";
 const escapeHtml = (value: string | number | null) => String(value ?? "—").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#039;");
 const expiryText = (date: Date | null) => !date ? "بلا انتهاء" : date.getTime() <= Date.now() ? "منتهي" : `ينتهي ${new Intl.DateTimeFormat("ar-EG", { dateStyle: "medium" }).format(date)}`;
 const dateText = (date: Date) => new Intl.DateTimeFormat("ar-EG", { dateStyle: "medium", timeStyle: "short" }).format(date);
 const metricText = (value: number | null, suffix = "%") => value === null ? "محمي" : `${value}${suffix}`;
+const reportPeriodText = (period: TeamReport["period"]) => period.startDate || period.endDate ? `من ${period.startDate ?? "بداية السجل"} إلى ${period.endDate ?? "حتى الآن"}` : "كل الفترة المسجلة";
 
 const auditActionMeta: Record<JoinCodeAuditAction, { label: string; className: string }> = {
   join_code_created: { label: "تم إنشاء رمز دعوة", className: "bg-teal-100 text-teal-800" },
@@ -85,14 +88,14 @@ function printTeamReport(report: TeamReport) {
     ["إجمالي الإنجازات", team.achievementCount ?? "محمي"],
     ["رموز صادرة / نشطة / استخدامات", `${joinCodeActivity.issuedCount} / ${joinCodeActivity.activeCount} / ${joinCodeActivity.usedCount}`],
   ].map(([label, value]) => `<tr><th>${escapeHtml(String(label))}</th><td>${escapeHtml(String(value))}</td></tr>`).join("");
-  popup.document.write(`<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>تقرير ${escapeHtml(team.name)}</title><style>body{font-family:Arial,sans-serif;color:#0f172a;margin:34px}h1{font-size:24px;margin:0 0 8px}.meta{color:#475569;margin:0 0 22px}.summary{padding:14px;background:#f0fdfa;border:1px solid #99f6e4;border-radius:8px;line-height:1.8}table{margin-top:22px;width:100%;border-collapse:collapse;font-size:13px}th{width:42%;background:#0f766e;color:#fff;font-weight:700}th,td{border:1px solid #cbd5e1;padding:10px;text-align:right}.note{font-size:11px;color:#475569;margin-top:20px}@page{size:A4;margin:18mm}</style></head><body><h1>تقرير أداء فريق: ${escapeHtml(team.name)}</h1><p class="meta">أُنشئ في ${escapeHtml(dateText(report.generatedAt))}</p><p class="summary">${escapeHtml(team.recommendation)}</p><table><tbody>${rows}</tbody></table><p class="note">${escapeHtml(report.privacyNotice)} لا توجد أسماء أو درجات أو إجابات أفراد في هذا التقرير.</p><script>window.onload=()=>window.print();</script></body></html>`);
+  popup.document.write(`<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>تقرير ${escapeHtml(team.name)}</title><style>body{font-family:Arial,sans-serif;color:#0f172a;margin:34px}h1{font-size:24px;margin:0 0 8px}.meta{color:#475569;margin:0 0 22px}.summary{padding:14px;background:#f0fdfa;border:1px solid #99f6e4;border-radius:8px;line-height:1.8}table{margin-top:22px;width:100%;border-collapse:collapse;font-size:13px}th{width:42%;background:#0f766e;color:#fff;font-weight:700}th,td{border:1px solid #cbd5e1;padding:10px;text-align:right}.note{font-size:11px;color:#475569;margin-top:20px}@page{size:A4;margin:18mm}</style></head><body><h1>تقرير أداء فريق: ${escapeHtml(team.name)}</h1><p class="meta">أُنشئ في ${escapeHtml(dateText(report.generatedAt))} · ${escapeHtml(reportPeriodText(report.period))}</p><p class="summary">${escapeHtml(team.recommendation)}</p><table><tbody>${rows}</tbody></table><p class="note">${escapeHtml(report.privacyNotice)} لا توجد أسماء أو درجات أو إجابات أفراد في هذا التقرير.</p><script>window.onload=()=>window.print();</script></body></html>`);
   popup.document.close();
   return true;
 }
 
 export default function TrainingTeams() {
   const utils = trpc.useUtils();
-  const overview = trpc.training.admin.overview.useQuery();
+  const overview = trpc.training.admin.overview.useQuery(undefined, { retry: 1 });
   const [teamName, setTeamName] = useState("");
   const [teamDescription, setTeamDescription] = useState("");
   const [selectedUserId, setSelectedUserId] = useState("");
@@ -106,19 +109,34 @@ export default function TrainingTeams() {
   const [sort, setSort] = useState<SortOption>("readiness-desc");
   const [auditGroupId, setAuditGroupId] = useState("all");
   const [reportGroupId, setReportGroupId] = useState<number | null>(null);
+  const [reportStartDate, setReportStartDate] = useState("");
+  const [reportEndDate, setReportEndDate] = useState("");
+  const [expiryAlertsEnabled, setExpiryAlertsEnabled] = useState(true);
+  const [expiryWarningDays, setExpiryWarningDays] = useState("3");
+  const [overviewSlow, setOverviewSlow] = useState(false);
   const [qrDialog, setQrDialog] = useState<QrDialogState | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [qrLoading, setQrLoading] = useState(false);
 
   const auditInput = useMemo(() => auditGroupId === "all" ? undefined : { groupId: Number(auditGroupId), limit: 100 }, [auditGroupId]);
+  const reportInput = useMemo(() => ({ groupId: reportGroupId ?? 1, ...(reportStartDate ? { startDate: reportStartDate } : {}), ...(reportEndDate ? { endDate: reportEndDate } : {}) }), [reportEndDate, reportGroupId, reportStartDate]);
+  const expiryAlertInput = useMemo(() => ({ warningDays: Math.min(30, Math.max(1, Number(expiryWarningDays) || 3)) }), [expiryWarningDays]);
   const auditLog = trpc.training.admin.auditLog.useQuery(auditInput);
-  const teamReport = trpc.training.admin.teamReport.useQuery({ groupId: reportGroupId ?? 1 }, { enabled: reportGroupId !== null });
+  const teamReport = trpc.training.admin.teamReport.useQuery(reportInput, { enabled: reportGroupId !== null });
+  const expiryAlerts = trpc.training.admin.joinCodeExpiryAlerts.useQuery(expiryAlertInput, { enabled: expiryAlertsEnabled });
+
+  useEffect(() => {
+    if (!overview.isLoading) { setOverviewSlow(false); return; }
+    const timeoutId = window.setTimeout(() => setOverviewSlow(true), 8_000);
+    return () => window.clearTimeout(timeoutId);
+  }, [overview.isLoading]);
 
   const refresh = async () => {
     await Promise.all([
       utils.training.admin.overview.invalidate(),
       utils.training.admin.auditLog.invalidate(),
       utils.training.admin.teamReport.invalidate(),
+      utils.training.admin.joinCodeExpiryAlerts.invalidate(),
     ]);
   };
   const createTeam = trpc.training.admin.createTeam.useMutation({ onSuccess: async () => { setTeamName(""); setTeamDescription(""); await refresh(); } });
@@ -135,6 +153,7 @@ export default function TrainingTeams() {
   const teams = (overview.data?.teams ?? []) as Team[];
   const codes = (overview.data?.joinCodes ?? []) as JoinCode[];
   const auditEvents = (auditLog.data ?? []) as JoinCodeAudit[];
+  const expiringCodes = (expiryAlerts.data ?? []) as JoinCodeExpiryAlert[];
   const comparable = teams.filter(team => team.privacyThresholdMet);
   const highest = Math.max(0, ...comparable.map(team => team.averageReadiness ?? 0));
   const filteredTeams = useMemo(() => filterAndSortTeams(teams, { search, filter, sort }), [teams, search, filter, sort]);
@@ -168,7 +187,7 @@ export default function TrainingTeams() {
     link.click();
   };
 
-  if (overview.isLoading) return <div className="flex min-h-[60vh] items-center justify-center text-sm font-bold text-slate-500">جارٍ تحميل مؤشرات الفرق…</div>;
+  if (overview.isLoading) return <div className="mx-auto flex min-h-[60vh] max-w-xl items-center justify-center py-10"><div className="w-full text-center">{overviewSlow ? <Alert className="border-amber-200 bg-amber-50 text-right"><CircleAlert className="h-4 w-4 text-amber-700" /><AlertTitle className="font-black text-amber-950">استغرق تحميل المؤشرات وقتاً أطول من المعتاد</AlertTitle><AlertDescription className="mt-2 leading-6 text-amber-900">لن تُعرض أي نتائج جزئية. أعد محاولة التحميل للتحقق من اتصال قاعدة البيانات.</AlertDescription><Button onClick={() => { setOverviewSlow(false); void overview.refetch(); }} variant="outline" className="mt-4 border-amber-300 bg-white font-bold text-amber-950"><RotateCcw className="ml-2 h-4 w-4" />إعادة المحاولة</Button></Alert> : <p className="text-sm font-bold text-slate-500">جارٍ تحميل مؤشرات الفرق…</p>}</div></div>;
   if (overview.error || !overview.data) return <div className="mx-auto max-w-3xl py-10"><Alert variant="destructive"><CircleAlert className="h-4 w-4" /><AlertTitle>لا يمكن فتح لوحة جاهزية الفرق</AlertTitle><AlertDescription>هذه الصفحة متاحة لمدير المنصة فقط. تأكد من صلاحيات حسابك ثم أعد المحاولة.</AlertDescription></Alert></div>;
 
   const activeReport = teamReport.data as TeamReport | undefined;
@@ -183,6 +202,8 @@ export default function TrainingTeams() {
     </section>
 
     <Alert className="border-teal-100 bg-teal-50 text-teal-950"><LockKeyhole className="h-4 w-4 text-teal-700" /><AlertTitle className="font-black text-teal-900">ضابط الخصوصية نشط</AlertTitle><AlertDescription className="mt-1 leading-6 text-teal-800">{overview.data.privacyNotice}</AlertDescription></Alert>
+
+    <section className="rounded-3xl border border-amber-200 bg-amber-50 p-4 shadow-sm sm:p-5"><div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between"><div className="flex gap-3"><BellRing className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" /><div><h2 className="font-black text-amber-950">تنبيه صلاحية رموز الدعوة</h2><p className="mt-1 text-xs leading-5 text-amber-900">تنبيه محلي اختياري داخل اللوحة فقط؛ لا يرسل رسائل ولا يخزن بيانات إضافية.</p></div></div><div className="flex flex-wrap items-center gap-3"><label className="flex items-center gap-2 text-sm font-bold text-amber-950"><input type="checkbox" checked={expiryAlertsEnabled} onChange={event => setExpiryAlertsEnabled(event.target.checked)} className="h-4 w-4 accent-amber-700" />تفعيل التنبيه</label><label className="flex items-center gap-2 text-xs font-bold text-amber-950">خلال <Input aria-label="أيام التنبيه" type="number" min="1" max="30" disabled={!expiryAlertsEnabled} value={expiryWarningDays} onChange={event => setExpiryWarningDays(event.target.value)} className="h-9 w-20 bg-white" /> أيام</label></div></div>{expiryAlertsEnabled ? expiryAlerts.isLoading ? <p className="mt-4 text-sm font-bold text-amber-800">جارٍ فحص الرموز الفعالة…</p> : expiryAlerts.error ? <p className="mt-4 text-sm text-rose-700">تعذر فحص الرموز القريبة من الانتهاء.</p> : expiringCodes.length ? <div className="mt-4 grid gap-2 md:grid-cols-2">{expiringCodes.map(alert => <div key={alert.id} className="flex items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-white px-4 py-3"><div><p className="text-sm font-black text-slate-800">{alert.groupName}</p><p className="mt-1 text-xs text-slate-500">رمز #{alert.id} ينتهي {dateText(alert.expiresAt)}</p></div><Badge className="border-0 bg-amber-100 text-amber-900">متبقٍ {alert.daysRemaining} يوم</Badge></div>)}</div> : <p className="mt-4 text-sm text-amber-900">لا توجد رموز نشطة تقترب من الانتهاء ضمن المدة المختارة.</p> : <p className="mt-4 text-sm text-amber-900">التنبيه متوقف اختيارياً في هذه الجلسة.</p>}</section>
 
     <section className="grid gap-5 xl:grid-cols-3">
       <Card className="border-slate-100 shadow-sm"><CardHeader><CardTitle className="flex items-center gap-2 text-lg font-black"><Plus className="h-5 w-5 text-teal-700" />إنشاء فريق</CardTitle></CardHeader><CardContent className="space-y-3"><Input value={teamName} onChange={event => setTeamName(event.target.value)} placeholder="مثال: فريق الدعم الفني" maxLength={120} /><Input value={teamDescription} onChange={event => setTeamDescription(event.target.value)} placeholder="وصف مختصر اختياري" maxLength={600} /><Button disabled={teamName.trim().length < 3 || createTeam.isPending} onClick={() => createTeam.mutate({ name: teamName, description: teamDescription.trim() || undefined })} className="w-full bg-teal-700 font-bold hover:bg-teal-800">{createTeam.isPending ? "جارٍ الإنشاء…" : "إنشاء الفريق"}</Button></CardContent></Card>
@@ -204,6 +225,12 @@ export default function TrainingTeams() {
 
     <Dialog open={Boolean(qrDialog)} onOpenChange={open => { if (!open) { setQrDialog(null); setQrDataUrl(null); } }}><DialogContent className="max-w-md" dir="rtl"><DialogHeader><DialogTitle className="flex items-center gap-2 text-right font-black"><QrCode className="h-5 w-5 text-teal-700" />QR لانضمام {qrDialog?.teamName ?? "الفريق"}</DialogTitle><DialogDescription className="text-right leading-6">يُنشأ هذا الرمز محلياً على جهازك. امسحه بالهاتف لفتح صفحة الانضمام مع تعبئة رمز الدعوة.</DialogDescription></DialogHeader><div className="flex min-h-64 items-center justify-center rounded-3xl border border-dashed border-teal-200 bg-teal-50 p-5">{qrLoading ? <p className="text-sm font-bold text-teal-800">جارٍ توليد QR محلياً…</p> : qrDataUrl ? <img src={qrDataUrl} alt={`رمز QR للانضمام إلى ${qrDialog?.teamName ?? "الفريق"}`} className="h-64 w-64 max-w-full rounded-xl bg-white p-3 shadow-sm" /> : <p className="text-sm text-slate-500">تعذر توليد صورة QR.</p>}</div>{qrDialog ? <div className="rounded-xl bg-slate-50 p-3"><p className="text-xs font-bold text-slate-600">رابط الانضمام</p><code className="mt-2 block break-all text-left text-[11px] text-slate-700" dir="ltr">{qrDialog.joinUrl}</code></div> : null}<div className="grid grid-cols-1 gap-2 sm:grid-cols-3"><Button disabled={!qrDialog} onClick={() => qrDialog && copy(qrDialog.joinUrl)} variant="outline" className="font-bold"><Copy className="ml-2 h-4 w-4" />نسخ الرابط</Button><Button disabled={!qrDataUrl} onClick={downloadQr} variant="outline" className="font-bold"><Download className="ml-2 h-4 w-4" />تنزيل PNG</Button><Button disabled={!qrDialog} onClick={() => qrDialog && copy(qrDialog.code)} className="bg-teal-700 font-bold hover:bg-teal-800"><KeyRound className="ml-2 h-4 w-4" />نسخ الرمز</Button></div></DialogContent></Dialog>
 
-    <Dialog open={reportGroupId !== null} onOpenChange={open => { if (!open) setReportGroupId(null); }}><DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto" dir="rtl"><DialogHeader><DialogTitle className="flex items-center gap-2 text-right font-black"><FileText className="h-5 w-5 text-teal-700" />تقرير أداء الفريق</DialogTitle><DialogDescription className="text-right leading-6">التقرير يعرض مؤشرات الفريق المجمعة فقط، ويمكن طباعته أو تنزيله CSV.</DialogDescription></DialogHeader>{teamReport.isLoading ? <p className="py-12 text-center text-sm font-bold text-slate-500">جارٍ إعداد التقرير…</p> : teamReport.error ? <Alert variant="destructive"><CircleAlert className="h-4 w-4" /><AlertTitle>تعذر إعداد التقرير</AlertTitle><AlertDescription>{teamReport.error.message}</AlertDescription></Alert> : activeReport ? <div className="space-y-4"><div className="rounded-2xl bg-slate-950 p-5 text-white"><p className="text-sm font-bold text-teal-300">تقرير دوري مجمّع</p><h2 className="mt-2 text-2xl font-black">{activeReport.team.name}</h2><p className="mt-2 text-xs text-slate-300">أُنشئ {dateText(activeReport.generatedAt)}</p></div><div className="grid grid-cols-2 gap-3 sm:grid-cols-4"><div className="rounded-2xl bg-slate-50 p-3"><p className="text-xl font-black">{activeReport.team.trainingMemberCount}</p><p className="mt-1 text-[11px] text-slate-500">مُسندون</p></div><div className="rounded-2xl bg-slate-50 p-3"><p className="text-xl font-black">{activeReport.team.engagedMemberCount}</p><p className="mt-1 text-[11px] text-slate-500">بدؤوا التدريب</p></div><div className="rounded-2xl bg-slate-50 p-3"><p className="text-xl font-black">{metricText(activeReport.team.averageReadiness)}</p><p className="mt-1 text-[11px] text-slate-500">متوسط الجاهزية</p></div><div className="rounded-2xl bg-slate-50 p-3"><p className="text-xl font-black">{metricText(activeReport.team.completionRate)}</p><p className="mt-1 text-[11px] text-slate-500">إتمام الهدف</p></div></div><div className="grid grid-cols-3 gap-3 rounded-2xl border border-teal-100 bg-teal-50 p-4 text-center"><div><p className="text-lg font-black text-teal-800">{activeReport.joinCodeActivity.issuedCount}</p><p className="mt-1 text-[10px] text-teal-700">رموز صادرة</p></div><div><p className="text-lg font-black text-teal-800">{activeReport.joinCodeActivity.activeCount}</p><p className="mt-1 text-[10px] text-teal-700">رموز نشطة</p></div><div><p className="text-lg font-black text-teal-800">{activeReport.joinCodeActivity.usedCount}</p><p className="mt-1 text-[10px] text-teal-700">استخدامات الرموز</p></div></div><div className="rounded-2xl bg-slate-50 p-4"><p className="text-sm font-black text-slate-800">التوصية التالية</p><p className="mt-2 text-sm leading-7 text-slate-600">{activeReport.team.recommendation}</p></div><Alert className="border-teal-100 bg-teal-50"><LockKeyhole className="h-4 w-4 text-teal-700" /><AlertTitle className="font-black text-teal-900">خصوصية محفوظة</AlertTitle><AlertDescription className="mt-1 text-teal-800">{activeReport.privacyNotice}</AlertDescription></Alert><div className="grid grid-cols-1 gap-2 sm:grid-cols-2"><Button onClick={() => downloadTeamReportCsv(activeReport)} className="bg-teal-700 font-bold hover:bg-teal-800"><Download className="ml-2 h-4 w-4" />تنزيل CSV للفريق</Button><Button onClick={() => printTeamReport(activeReport) ? toast.success("تم فتح نسخة قابلة للطباعة؛ اختر «حفظ كـ PDF» إذا احتجت نسخة PDF.") : toast.error("السماح بالنوافذ المنبثقة مطلوب للطباعة.")} variant="outline" className="font-bold"><Printer className="ml-2 h-4 w-4" />طباعة التقرير</Button></div></div> : null}</DialogContent></Dialog>
+    <Dialog open={reportGroupId !== null} onOpenChange={open => { if (!open) { setReportGroupId(null); setReportStartDate(""); setReportEndDate(""); } }}>
+      <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto" dir="rtl">
+        <DialogHeader><DialogTitle className="flex items-center gap-2 text-right font-black"><FileText className="h-5 w-5 text-teal-700" />تقرير أداء الفريق</DialogTitle><DialogDescription className="text-right leading-6">حدّد نطاقاً زمنياً اختياريًا؛ تظل كل النتائج مجمعة ومحمية بحد الخصوصية.</DialogDescription></DialogHeader>
+        <div className="grid gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-3"><label className="text-xs font-bold text-slate-700">من<Input type="date" value={reportStartDate} onChange={event => setReportStartDate(event.target.value)} className="mt-2 bg-white" /></label><label className="text-xs font-bold text-slate-700">إلى<Input type="date" value={reportEndDate} onChange={event => setReportEndDate(event.target.value)} className="mt-2 bg-white" /></label><Button variant="outline" onClick={() => { setReportStartDate(""); setReportEndDate(""); }} className="self-end font-bold"><RotateCcw className="ml-2 h-4 w-4" />كل المدة</Button></div>
+        {teamReport.isLoading ? <p className="py-12 text-center text-sm font-bold text-slate-500">جارٍ إعداد التقرير…</p> : teamReport.error ? <Alert variant="destructive"><CircleAlert className="h-4 w-4" /><AlertTitle>تعذر إعداد التقرير</AlertTitle><AlertDescription>{teamReport.error.message}</AlertDescription></Alert> : activeReport ? <div className="space-y-4"><div className="rounded-2xl bg-slate-950 p-5 text-white"><p className="text-sm font-bold text-teal-300">تقرير دوري مجمّع</p><h2 className="mt-2 text-2xl font-black">{activeReport.team.name}</h2><p className="mt-2 text-xs text-slate-300">{reportPeriodText(activeReport.period)} · أُنشئ {dateText(activeReport.generatedAt)}</p></div><div className="grid grid-cols-2 gap-3 sm:grid-cols-4"><div className="rounded-2xl bg-slate-50 p-3"><p className="text-xl font-black">{activeReport.team.trainingMemberCount}</p><p className="mt-1 text-[11px] text-slate-500">مُسندون</p></div><div className="rounded-2xl bg-slate-50 p-3"><p className="text-xl font-black">{activeReport.team.engagedMemberCount}</p><p className="mt-1 text-[11px] text-slate-500">بدؤوا التدريب</p></div><div className="rounded-2xl bg-slate-50 p-3"><p className="text-xl font-black">{metricText(activeReport.team.averageReadiness)}</p><p className="mt-1 text-[11px] text-slate-500">متوسط الجاهزية</p></div><div className="rounded-2xl bg-slate-50 p-3"><p className="text-xl font-black">{metricText(activeReport.team.completionRate)}</p><p className="mt-1 text-[11px] text-slate-500">إتمام الهدف</p></div></div><div className="grid grid-cols-3 gap-3 rounded-2xl border border-teal-100 bg-teal-50 p-4 text-center"><div><p className="text-lg font-black text-teal-800">{activeReport.joinCodeActivity.issuedCount}</p><p className="mt-1 text-[10px] text-teal-700">رموز صادرة</p></div><div><p className="text-lg font-black text-teal-800">{activeReport.joinCodeActivity.activeCount}</p><p className="mt-1 text-[10px] text-teal-700">رموز نشطة</p></div><div><p className="text-lg font-black text-teal-800">{activeReport.joinCodeActivity.usedCount}</p><p className="mt-1 text-[10px] text-teal-700">استخدامات الرموز</p></div></div><div className="rounded-2xl bg-slate-50 p-4"><p className="text-sm font-black text-slate-800">التوصية التالية</p><p className="mt-2 text-sm leading-7 text-slate-600">{activeReport.team.recommendation}</p></div><Alert className="border-teal-100 bg-teal-50"><LockKeyhole className="h-4 w-4 text-teal-700" /><AlertTitle className="font-black text-teal-900">خصوصية محفوظة</AlertTitle><AlertDescription className="mt-1 text-teal-800">{activeReport.privacyNotice}</AlertDescription></Alert><div className="grid grid-cols-1 gap-2 sm:grid-cols-2"><Button onClick={() => downloadTeamReportCsv(activeReport)} className="bg-teal-700 font-bold hover:bg-teal-800"><Download className="ml-2 h-4 w-4" />تنزيل CSV للفريق</Button><Button onClick={() => printTeamReport(activeReport) ? toast.success("تم فتح نسخة قابلة للطباعة؛ اختر «حفظ كـ PDF» إذا احتجت نسخة PDF.") : toast.error("السماح بالنوافذ المنبثقة مطلوب للطباعة.")} variant="outline" className="font-bold"><Printer className="ml-2 h-4 w-4" />طباعة التقرير</Button></div></div> : null}
+      </DialogContent>
+    </Dialog>
   </div>;
 }

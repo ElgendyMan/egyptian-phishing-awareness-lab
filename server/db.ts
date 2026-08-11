@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, isNull, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import { nanoid } from "nanoid";
 import {
@@ -19,6 +19,8 @@ import {
 } from "../drizzle/schema";
 import { ENV } from "./_core/env";
 import { getTrainingJoinCodeAvailability, joinCodeFailureMessage } from "./trainingJoinCodes";
+import { findExpiringJoinCodes } from "./joinCodeExpiryAlerts";
+import { normalizeTeamReportPeriod, type TeamReportPeriodInput } from "./teamReportRange";
 
 let _db: ReturnType<typeof drizzle> | null = null;
 
@@ -318,23 +320,68 @@ export async function createTrainingTeam(input: { name: string; description?: st
   return createGroup(input);
 }
 
-export async function getTeamDetailedReport(groupId: number) {
-  const overview = await getTrainingAdminOverview();
-  const team = overview.teams.find(item => item.groupId === groupId);
-  if (!team) throw new Error("الفريق المحدد غير موجود.");
-
+export async function getTeamDetailedReport(groupId: number, periodInput?: TeamReportPeriodInput) {
+  const db = await requireDb();
+  const period = normalizeTeamReportPeriod(periodInput);
   const now = new Date();
-  const teamCodes = overview.joinCodes.filter(code => code.groupId === groupId);
+  const [groupRows, membershipRows, codeRows, auditRows] = await Promise.all([
+    db.select({ id: participantGroups.id, name: participantGroups.name, description: participantGroups.description }).from(participantGroups).where(eq(participantGroups.id, groupId)).limit(1),
+    db.select({ groupId: trainingTeamMemberships.groupId, userId: trainingTeamMemberships.userId }).from(trainingTeamMemberships).where(eq(trainingTeamMemberships.groupId, groupId)),
+    db.select({ id: trainingTeamJoinCodes.id, groupId: trainingTeamJoinCodes.groupId, createdAt: trainingTeamJoinCodes.createdAt, expiresAt: trainingTeamJoinCodes.expiresAt, isActive: trainingTeamJoinCodes.isActive }).from(trainingTeamJoinCodes).where(eq(trainingTeamJoinCodes.groupId, groupId)),
+    db.select({ action: auditLogs.action, createdAt: auditLogs.createdAt }).from(auditLogs).where(and(eq(auditLogs.groupId, groupId), sql`${auditLogs.action} in ('join_code_created', 'join_code_used')`)),
+  ]);
+  const group = groupRows[0];
+  if (!group) throw new Error("الفريق المحدد غير موجود.");
+  const memberIds = membershipRows.map(member => member.userId);
+  const timeFilters = [
+    ...(period.startAt ? [gte(trainingProgress.updatedAt, period.startAt)] : []),
+    ...(period.endAt ? [lte(trainingProgress.updatedAt, period.endAt)] : []),
+  ];
+  const achievementTimeFilters = [
+    ...(period.startAt ? [gte(trainingAchievements.earnedAt, period.startAt)] : []),
+    ...(period.endAt ? [lte(trainingAchievements.earnedAt, period.endAt)] : []),
+  ];
+  let progressRows: Array<{ userId: number; readiness: number; quizScore: number; scenarioCorrect: number }> = [];
+  let achievementRows: Array<{ userId: number }> = [];
+  if (memberIds.length) {
+    [progressRows, achievementRows] = await Promise.all([
+      db.select({ userId: trainingProgress.userId, readiness: trainingProgress.readiness, quizScore: trainingProgress.quizScore, scenarioCorrect: trainingProgress.scenarioCorrect }).from(trainingProgress).where(and(inArray(trainingProgress.userId, memberIds), ...timeFilters)),
+      db.select({ userId: trainingAchievements.userId }).from(trainingAchievements).where(and(inArray(trainingAchievements.userId, memberIds), ...achievementTimeFilters)),
+    ]);
+  }
+  const [team] = summarizeTrainingTeams({ groups: [group], memberships: membershipRows, progressRows, achievements: achievementRows });
+  const insidePeriod = (date: Date) => (!period.startAt || date >= period.startAt) && (!period.endAt || date <= period.endAt);
+  const teamCodes = codeRows.filter(code => insidePeriod(code.createdAt));
+  const scopedAuditRows = auditRows.filter(event => insidePeriod(event.createdAt));
   return {
     generatedAt: now,
+    period: { startDate: period.startDate, endDate: period.endDate },
     team,
     joinCodeActivity: {
       issuedCount: teamCodes.length,
       activeCount: teamCodes.filter(code => code.isActive && (!code.expiresAt || code.expiresAt > now)).length,
-      usedCount: teamCodes.reduce((total, code) => total + code.usedCount, 0),
+      usedCount: scopedAuditRows.filter(event => event.action === "join_code_used").length,
     },
-    privacyNotice: overview.privacyNotice,
+    privacyNotice: "لا تعرض هذه اللوحة نتائج الأفراد؛ تظهر مؤشرات الفريق فقط بعد وجود ثلاثة متدربين لديهم تقدم مسجل خلال الفترة المختارة على الأقل.",
   };
+}
+
+export async function getTrainingJoinCodeExpiryAlerts(input?: { warningDays?: number }) {
+  const db = await requireDb();
+  const warningDays = Math.min(Math.max(input?.warningDays ?? 3, 1), 30);
+  const now = new Date();
+  const [groups, codes] = await Promise.all([
+    db.select({ id: participantGroups.id, name: participantGroups.name }).from(participantGroups),
+    db.select({ id: trainingTeamJoinCodes.id, groupId: trainingTeamJoinCodes.groupId, expiresAt: trainingTeamJoinCodes.expiresAt, isActive: trainingTeamJoinCodes.isActive }).from(trainingTeamJoinCodes).where(and(eq(trainingTeamJoinCodes.isActive, true), gt(trainingTeamJoinCodes.expiresAt, now), lte(trainingTeamJoinCodes.expiresAt, new Date(now.getTime() + warningDays * 86_400_000)))),
+  ]);
+  const groupNames = new Map(groups.map(group => [group.id, group.name]));
+  return findExpiringJoinCodes(codes, now, warningDays).map(code => ({
+    id: code.id,
+    groupId: code.groupId,
+    groupName: groupNames.get(code.groupId) ?? `فريق #${code.groupId}`,
+    expiresAt: code.expiresAt!,
+    daysRemaining: code.daysRemaining,
+  }));
 }
 
 export async function assignUserToTrainingTeam(input: { userId: number; groupId: number }) {

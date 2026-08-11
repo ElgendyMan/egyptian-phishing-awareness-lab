@@ -2,6 +2,7 @@ import type { Team } from "./teamReports";
 
 export type TeamDetailReport = {
   generatedAt: Date;
+  period: { startDate: string | null; endDate: string | null };
   team: Team;
   joinCodeActivity: { issuedCount: number; activeCount: number; usedCount: number };
   privacyNotice: string;
@@ -22,6 +23,8 @@ export function buildTeamDetailReportCsv(report: TeamDetailReport) {
     ["البند", "القيمة"],
     ["الفريق", team.name],
     ["تاريخ الإصدار", formatDate(report.generatedAt)],
+    ["بداية الفترة", report.period.startDate ?? "بداية السجل"],
+    ["نهاية الفترة", report.period.endDate ?? "حتى الآن"],
     ["المسندون", team.trainingMemberCount],
     ["بدأوا التدريب", team.engagedMemberCount],
     ["متوسط الجاهزية", percentageValue(team.averageReadiness)],

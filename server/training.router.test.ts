@@ -12,6 +12,7 @@ vi.mock("./db", async importOriginal => {
     getTrainingAdminOverview: vi.fn(),
     getTrainingProgressForUser: vi.fn(),
     getTeamDetailedReport: vi.fn(),
+    getTrainingJoinCodeExpiryAlerts: vi.fn(),
     joinTrainingTeamWithCode: vi.fn(),
     resetTrainingProgressForUser: vi.fn(),
     revokeTrainingTeamJoinCode: vi.fn(),
@@ -19,7 +20,7 @@ vi.mock("./db", async importOriginal => {
   };
 });
 
-import { createTrainingTeamJoinCode, getJoinCodeAuditLog, getTrainingAdminOverview, getTeamDetailedReport, joinTrainingTeamWithCode } from "./db";
+import { createTrainingTeamJoinCode, getJoinCodeAuditLog, getTrainingAdminOverview, getTeamDetailedReport, getTrainingJoinCodeExpiryAlerts, joinTrainingTeamWithCode } from "./db";
 import { appRouter } from "./routers";
 import type { TrpcContext } from "./_core/context";
 
@@ -103,6 +104,7 @@ describe("training audit log and team reports", () => {
   it("returns a team-level report only to an authorized admin", async () => {
     vi.mocked(getTeamDetailedReport).mockResolvedValue({
       generatedAt: new Date("2026-08-12T08:00:00Z"),
+      period: { startDate: null, endDate: null },
       team: { groupId: 4, name: "فريق الدعم", trainingMemberCount: 4, engagedMemberCount: 3, privacyThresholdMet: true, averageReadiness: 78, averageQuizScore: 81, averageScenarioCorrect: 2, completionRate: 67, achievementCount: 6, description: null, recommendation: "الجاهزية جيدة" },
       joinCodeActivity: { issuedCount: 2, activeCount: 1, usedCount: 3 },
       privacyNotice: "مؤشرات مجمعة فقط",
@@ -113,5 +115,18 @@ describe("training audit log and team reports", () => {
     await expect(adminCaller.training.admin.teamReport({ groupId: 4 })).resolves.toMatchObject({ team: { groupId: 4, averageReadiness: 78 } });
     await expect(learnerCaller.training.admin.teamReport({ groupId: 4 })).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect(getTeamDetailedReport).toHaveBeenCalledWith(4);
+  });
+
+  it("forwards an optional report period and protects expiry alerts from learners", async () => {
+    vi.mocked(getTeamDetailedReport).mockResolvedValue({ generatedAt: new Date(), period: { startDate: "2026-08-01", endDate: "2026-08-12" }, team: { groupId: 4, name: "فريق الدعم", trainingMemberCount: 0, engagedMemberCount: 0, privacyThresholdMet: false, averageReadiness: null, averageQuizScore: null, averageScenarioCorrect: null, completionRate: null, achievementCount: null, description: null, recommendation: "اجمع بيانات" }, joinCodeActivity: { issuedCount: 0, activeCount: 0, usedCount: 0 }, privacyNotice: "مؤشرات مجمعة فقط" });
+    vi.mocked(getTrainingJoinCodeExpiryAlerts).mockResolvedValue([{ id: 12, groupId: 4, groupName: "فريق الدعم", expiresAt: new Date("2026-08-13T08:00:00Z"), daysRemaining: 1 }]);
+    const adminCaller = appRouter.createCaller(createAdminContext());
+    const learnerCaller = appRouter.createCaller(createLearnerContext());
+
+    await expect(adminCaller.training.admin.teamReport({ groupId: 4, startDate: "2026-08-01", endDate: "2026-08-12" })).resolves.toMatchObject({ period: { startDate: "2026-08-01" } });
+    await expect(adminCaller.training.admin.joinCodeExpiryAlerts({ warningDays: 3 })).resolves.toHaveLength(1);
+    await expect(learnerCaller.training.admin.joinCodeExpiryAlerts({ warningDays: 3 })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(getTeamDetailedReport).toHaveBeenCalledWith(4, { startDate: "2026-08-01", endDate: "2026-08-12" });
+    expect(getTrainingJoinCodeExpiryAlerts).toHaveBeenCalledWith({ warningDays: 3 });
   });
 });

@@ -5,6 +5,7 @@ describe("team detail report CSV", () => {
   it("exports aggregate team metrics and the invitation activity without individual data", () => {
     const csv = buildTeamDetailReportCsv({
       generatedAt: new Date("2026-08-12T08:00:00Z"),
+      period: { startDate: "2026-08-01", endDate: "2026-08-12" },
       team: {
         groupId: 4,
         name: "فريق الدعم",
@@ -27,6 +28,7 @@ describe("team detail report CSV", () => {
     expect(csv).toContain('"فريق الدعم"');
     expect(csv).toContain('"متوسط الجاهزية","78%"');
     expect(csv).toContain('"استخدامات الرموز","4"');
+    expect(csv).toContain('"بداية الفترة","2026-08-01"');
     expect(csv).not.toContain("اسم متدرب");
     expect(csv).not.toContain("إجابة فردية");
   });
@@ -34,6 +36,7 @@ describe("team detail report CSV", () => {
   it("neutralizes spreadsheet formulas in administrator-controlled text before export", () => {
     const csv = buildTeamDetailReportCsv({
       generatedAt: new Date("2026-08-12T08:00:00Z"),
+      period: { startDate: null, endDate: null },
       team: {
         groupId: 8,
         name: "=HYPERLINK(\"https://unsafe.example\")",
