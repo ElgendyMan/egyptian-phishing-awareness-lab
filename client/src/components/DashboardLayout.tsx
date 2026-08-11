@@ -21,7 +21,7 @@ import {
 } from "@/components/ui/sidebar";
 import { startLogin } from "@/const";
 import { useIsMobile } from "@/hooks/useMobile";
-import { BookOpenCheck, Flag, LayoutDashboard, LogOut, PanelLeft, ShieldAlert, ShieldCheck, Users } from "lucide-react";
+import { Activity, BookOpenCheck, Flag, LayoutDashboard, LogOut, PanelLeft, ShieldAlert, ShieldCheck, Users } from "lucide-react";
 import { CSSProperties, useEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { DashboardLayoutSkeleton } from './DashboardLayoutSkeleton';
@@ -32,6 +32,7 @@ const menuItems = [
   { icon: ShieldAlert, label: "الحملات", path: "/campaigns" },
   { icon: Users, label: "المجموعات", path: "/people" },
   { icon: Flag, label: "التقارير", path: "/reports" },
+  { icon: Activity, label: "الأتمتة والحوكمة", path: "/automation" },
   { icon: BookOpenCheck, label: "مكتبة السيناريوهات", path: "/library" },
   { icon: BookOpenCheck, label: "التوعية", path: "/awareness" },
 ];
@@ -239,7 +240,7 @@ function DashboardLayoutContent({
         />
       </div>
 
-      <SidebarInset className="min-w-0 overflow-x-hidden bg-[radial-gradient(circle_at_70%_0%,rgba(204,251,241,0.72),transparent_34%),#f8fafc]">
+      <SidebarInset className="min-w-0 overflow-x-hidden bg-[radial-gradient(circle_at_70%_0%,rgba(204,251,241,0.72),transparent_34%),#f8fafc] md:ml-[var(--sidebar-width)]">
         {isMobile && (
           <div className="flex border-b h-14 items-center justify-between bg-background/95 px-2 backdrop-blur supports-[backdrop-filter]:backdrop-blur sticky top-0 z-40">
             <div className="flex items-center gap-2">

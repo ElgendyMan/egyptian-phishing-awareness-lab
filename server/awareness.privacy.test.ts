@@ -29,12 +29,16 @@ describe("ضوابط خصوصية محاكاة التوعية", () => {
 describe("التحقق من إنشاء الحملات وتفاعلات صفحة التدريب", () => {
   it("يفرض التفويض التنظيمي ومعرّف مجموعة صالح", () => {
     expect(() => validateCampaignCreation({ authorizationConfirmed: false, targetGroupId: 1 })).toThrow("يلزم تأكيد التفويض");
-    expect(() => validateCampaignCreation({ authorizationConfirmed: true, targetGroupId: 0 })).toThrow("المجموعة المستهدفة غير صالحة");
+    expect(() => validateCampaignCreation({ authorizationConfirmed: true, scopeConfirmed: true, privacyConfirmed: true, approvalReference: "APP-1", expiresAt: new Date(Date.now() + 86400000), targetGroupId: 0 })).toThrow("المجموعة المستهدفة غير صالحة");
     expect(() => campaignCreateInput.parse({
       title: "توعية الفريق",
       scenarioKey: "data-update",
       targetGroupId: -1,
       authorizationConfirmed: true,
+      scopeConfirmed: true,
+      privacyConfirmed: true,
+      approvalReference: "APP-1",
+      expiresAt: new Date(Date.now() + 86400000),
     })).toThrow();
   });
 
@@ -54,6 +58,10 @@ describe("التحقق من إنشاء الحملات وتفاعلات صفحة 
       scenarioKey: "security-notice",
       targetGroupId: 999,
       authorizationConfirmed: true,
+      scopeConfirmed: true,
+      privacyConfirmed: true,
+      approvalReference: "APP-1",
+      expiresAt: new Date(Date.now() + 86400000),
       createdByUserId: 1,
     }, noGroupDatabase as never)).rejects.toThrow("المجموعة المستهدفة غير موجودة");
   });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { summarizeAwareness } from "./db";
+import { buildDailyAwarenessTrend, summarizeAwareness } from "./db";
 
 type SnapshotInput = Parameters<typeof summarizeAwareness>[0];
 
@@ -35,5 +35,20 @@ describe("summarizeAwareness", () => {
 
     expect(result).toMatchObject({ totalParticipants: 1, totalAssignments: 0, clickRate: 0, reportRate: 0 });
     expect(result.campaignMetrics[0]).toMatchObject({ assigned: 0, openRate: 0, clickRate: 0, reportRate: 0 });
+  });
+});
+
+describe("buildDailyAwarenessTrend", () => {
+  it("aggregates unique anonymized interactions by day without participant data", () => {
+    const result = buildDailyAwarenessTrend(snapshot({
+      events: [
+        { assignmentId: 10, campaignId: 7, type: "clicked", occurredAt: new Date("2026-08-01T09:00:00.000Z") },
+        { assignmentId: 10, campaignId: 7, type: "clicked", occurredAt: new Date("2026-08-01T09:10:00.000Z") },
+        { assignmentId: 10, campaignId: 7, type: "reported", occurredAt: new Date("2026-08-01T09:12:00.000Z") },
+      ],
+    }) as SnapshotInput);
+
+    expect(result).toEqual([{ day: "2026-08-01", clickRate: 100, reportRate: 100, maturityScore: 0 }]);
+    expect(JSON.stringify(result)).not.toContain("participantId");
   });
 });

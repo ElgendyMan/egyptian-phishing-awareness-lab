@@ -2,12 +2,15 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import {
   activateCampaign,
+  archiveExpiredCampaigns,
   createCampaign,
   createGroup,
   createPseudonymousParticipants,
   getAwarenessSnapshot,
   getLandingContext,
+  getAutomationCenter,
   isSafeTrainingCopy,
+  markNotificationRead,
   recordSimulationEvent,
   summarizeAwareness,
 } from "../db";
@@ -22,6 +25,10 @@ export const campaignCreateInput = z.object({
   }),
   targetGroupId: z.number().int().positive(),
   authorizationConfirmed: z.literal(true),
+  scopeConfirmed: z.literal(true),
+  privacyConfirmed: z.literal(true),
+  approvalReference: z.string().trim().min(3).max(80),
+  expiresAt: z.coerce.date().refine(value => value.getTime() > Date.now(), { message: "اختر تاريخ انتهاء مستقبلياً." }),
 });
 export const landingInteractionInput = z.object({
   code: z.string().min(12).max(64),
@@ -38,6 +45,7 @@ export function anonymizeIndividualResult(referenceCode: string | null | undefin
 
 export const awarenessRouter = router({
   dashboard: adminProcedure.query(async () => {
+    await archiveExpiredCampaigns();
     const snapshot = await getAwarenessSnapshot();
     const summary = summarizeAwareness(snapshot);
     const groupSizes = snapshot.groups.map(group => ({
@@ -76,6 +84,7 @@ export const awarenessRouter = router({
 
   campaigns: router({
     list: adminProcedure.query(async () => {
+      await archiveExpiredCampaigns();
       const snapshot = await getAwarenessSnapshot();
       const summary = summarizeAwareness(snapshot);
       return snapshot.campaigns.map(campaign => ({
@@ -84,10 +93,16 @@ export const awarenessRouter = router({
       }));
     }),
     create: adminProcedure.input(campaignCreateInput).mutation(async ({ ctx, input }) => createCampaign({ ...input, createdByUserId: ctx.user.id })),
-    activate: adminProcedure.input(z.object({ campaignId: z.number().int().positive() })).mutation(async ({ input }) => {
-      await activateCampaign(input.campaignId);
+    activate: adminProcedure.input(z.object({ campaignId: z.number().int().positive() })).mutation(async ({ ctx, input }) => {
+      await activateCampaign(input.campaignId, ctx.user.id);
       return { success: true };
     }),
+  }),
+
+  automation: router({
+    overview: adminProcedure.query(() => getAutomationCenter()),
+    refreshLifecycle: adminProcedure.mutation(async () => ({ archived: await archiveExpiredCampaigns() })),
+    markNotificationRead: adminProcedure.input(z.object({ notificationId: z.number().int().positive() })).mutation(({ ctx, input }) => markNotificationRead(input.notificationId, ctx.user.id)),
   }),
 
   reports: router({

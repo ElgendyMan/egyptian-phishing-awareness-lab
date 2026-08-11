@@ -15,6 +15,13 @@
       "when": 1786475140609,
       "tag": "0001_clean_dracula",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "5",
+      "when": 1786476588262,
+      "tag": "0002_jittery_otto_octavius",
+      "breakpoints": true
     }
   ]
 }

@@ -6,6 +6,7 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import DashboardLayout from "./components/DashboardLayout";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import Awareness from "./pages/Awareness";
+import Automation from "./pages/Automation";
 import Campaigns from "./pages/Campaigns";
 import Dashboard from "./pages/Dashboard";
 import Library from "./pages/Library";
@@ -24,6 +25,7 @@ function Router() {
       <Route path={"/reports"}><DashboardLayout><Reports /></DashboardLayout></Route>
       <Route path={"/library"}><DashboardLayout><Library /></DashboardLayout></Route>
       <Route path={"/awareness"}><DashboardLayout><Awareness /></DashboardLayout></Route>
+      <Route path={"/automation"}><DashboardLayout><Automation /></DashboardLayout></Route>
       <Route path={"/404"} component={NotFound} />
       {/* Final fallback route */}
       <Route component={NotFound} />
