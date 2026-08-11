@@ -21,15 +21,19 @@ import {
 } from "@/components/ui/sidebar";
 import { startLogin } from "@/const";
 import { useIsMobile } from "@/hooks/useMobile";
-import { LayoutDashboard, LogOut, PanelLeft, Users } from "lucide-react";
+import { BookOpenCheck, Flag, LayoutDashboard, LogOut, PanelLeft, ShieldAlert, ShieldCheck, Users } from "lucide-react";
 import { CSSProperties, useEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { DashboardLayoutSkeleton } from './DashboardLayoutSkeleton';
 import { Button } from "./ui/button";
 
 const menuItems = [
-  { icon: LayoutDashboard, label: "Page 1", path: "/" },
-  { icon: Users, label: "Page 2", path: "/some-path" },
+  { icon: LayoutDashboard, label: "لوحة المتابعة", path: "/" },
+  { icon: ShieldAlert, label: "الحملات", path: "/campaigns" },
+  { icon: Users, label: "المجموعات", path: "/people" },
+  { icon: Flag, label: "التقارير", path: "/reports" },
+  { icon: BookOpenCheck, label: "مكتبة السيناريوهات", path: "/library" },
+  { icon: BookOpenCheck, label: "التوعية", path: "/awareness" },
 ];
 
 const SIDEBAR_WIDTH_KEY = "sidebar-width";
@@ -61,19 +65,15 @@ export default function DashboardLayout({
       <div className="flex items-center justify-center min-h-screen">
         <div className="flex flex-col items-center gap-8 p-8 max-w-md w-full">
           <div className="flex flex-col items-center gap-6">
-            <h1 className="text-2xl font-semibold tracking-tight text-center">
-              Sign in to continue
-            </h1>
-            <p className="text-sm text-muted-foreground text-center max-w-sm">
-              Access to this dashboard requires authentication. Continue to launch the login flow.
-            </p>
+            <h1 className="text-2xl font-semibold tracking-tight text-center">سجّل الدخول للمتابعة</h1>
+            <p className="text-sm text-muted-foreground text-center max-w-sm">تحتاج إلى تسجيل الدخول للوصول إلى لوحة الإدارة الآمنة.</p>
           </div>
           <Button
             onClick={() => startLogin()}
             size="lg"
             className="w-full shadow-lg hover:shadow-xl transition-all"
           >
-            Sign in
+            تسجيل الدخول
           </Button>
         </div>
       </div>
@@ -154,7 +154,7 @@ function DashboardLayoutContent({
       <div className="relative" ref={sidebarRef}>
         <Sidebar
           collapsible="icon"
-          className="border-r-0"
+          className="border-r border-slate-200/70 bg-white/90 backdrop-blur-xl"
           disableTransition={isResizing}
         >
           <SidebarHeader className="h-16 justify-center">
@@ -168,9 +168,8 @@ function DashboardLayoutContent({
               </button>
               {!isCollapsed ? (
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="font-semibold tracking-tight truncate">
-                    Navigation
-                  </span>
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-teal-700 text-white shadow-sm shadow-teal-700/30"><ShieldCheck className="h-4 w-4" /></span>
+                  <span className="font-black tracking-tight truncate">مختبر الوعي</span>
                 </div>
               ) : null}
             </div>
@@ -224,7 +223,7 @@ function DashboardLayoutContent({
                   className="cursor-pointer text-destructive focus:text-destructive"
                 >
                   <LogOut className="mr-2 h-4 w-4" />
-                  <span>Sign out</span>
+                  <span>تسجيل الخروج</span>
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -240,7 +239,7 @@ function DashboardLayoutContent({
         />
       </div>
 
-      <SidebarInset>
+      <SidebarInset className="min-w-0 overflow-x-hidden bg-[radial-gradient(circle_at_70%_0%,rgba(204,251,241,0.72),transparent_34%),#f8fafc]">
         {isMobile && (
           <div className="flex border-b h-14 items-center justify-between bg-background/95 px-2 backdrop-blur supports-[backdrop-filter]:backdrop-blur sticky top-0 z-40">
             <div className="flex items-center gap-2">
@@ -248,14 +247,14 @@ function DashboardLayoutContent({
               <div className="flex items-center gap-3">
                 <div className="flex flex-col gap-1">
                   <span className="tracking-tight text-foreground">
-                    {activeMenuItem?.label ?? "Menu"}
+                    {activeMenuItem?.label ?? "القائمة"}
                   </span>
                 </div>
               </div>
             </div>
           </div>
         )}
-        <main className="flex-1 p-4">{children}</main>
+        <main className="min-w-0 flex-1 p-0">{children}</main>
       </SidebarInset>
     </>
   );

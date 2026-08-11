@@ -3,14 +3,27 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import NotFound from "@/pages/NotFound";
 import { Route, Switch } from "wouter";
 import ErrorBoundary from "./components/ErrorBoundary";
+import DashboardLayout from "./components/DashboardLayout";
 import { ThemeProvider } from "./contexts/ThemeContext";
-import Home from "./pages/Home";
+import Awareness from "./pages/Awareness";
+import Campaigns from "./pages/Campaigns";
+import Dashboard from "./pages/Dashboard";
+import Library from "./pages/Library";
+import People from "./pages/People";
+import Reports from "./pages/Reports";
+import SimulationLanding from "./pages/SimulationLanding";
 
 function Router() {
   // make sure to consider if you need authentication for certain routes
   return (
     <Switch>
-      <Route path={"/"} component={Home} />
+      <Route path={"/training/:code"} component={SimulationLanding} />
+      <Route path={"/"}><DashboardLayout><Dashboard /></DashboardLayout></Route>
+      <Route path={"/campaigns"}><DashboardLayout><Campaigns /></DashboardLayout></Route>
+      <Route path={"/people"}><DashboardLayout><People /></DashboardLayout></Route>
+      <Route path={"/reports"}><DashboardLayout><Reports /></DashboardLayout></Route>
+      <Route path={"/library"}><DashboardLayout><Library /></DashboardLayout></Route>
+      <Route path={"/awareness"}><DashboardLayout><Awareness /></DashboardLayout></Route>
       <Route path={"/404"} component={NotFound} />
       {/* Final fallback route */}
       <Route component={NotFound} />
