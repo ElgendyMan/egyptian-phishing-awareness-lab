@@ -13,12 +13,14 @@ import Library from "./pages/Library";
 import People from "./pages/People";
 import Reports from "./pages/Reports";
 import SimulationLanding from "./pages/SimulationLanding";
+import TrainingLab from "./pages/TrainingLab";
 
 function Router() {
   // make sure to consider if you need authentication for certain routes
   return (
     <Switch>
       <Route path={"/training/:code"} component={SimulationLanding} />
+      <Route path={"/lab"} component={TrainingLab} />
       <Route path={"/"}><DashboardLayout><Dashboard /></DashboardLayout></Route>
       <Route path={"/campaigns"}><DashboardLayout><Campaigns /></DashboardLayout></Route>
       <Route path={"/people"}><DashboardLayout><People /></DashboardLayout></Route>
