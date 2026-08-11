@@ -14,6 +14,7 @@ import People from "./pages/People";
 import Reports from "./pages/Reports";
 import SimulationLanding from "./pages/SimulationLanding";
 import TrainingLab from "./pages/TrainingLab";
+import TrainingTeams from "./pages/TrainingTeams";
 
 function Router() {
   // make sure to consider if you need authentication for certain routes
@@ -28,6 +29,7 @@ function Router() {
       <Route path={"/library"}><DashboardLayout><Library /></DashboardLayout></Route>
       <Route path={"/awareness"}><DashboardLayout><Awareness /></DashboardLayout></Route>
       <Route path={"/automation"}><DashboardLayout><Automation /></DashboardLayout></Route>
+      <Route path={"/training-teams"}><DashboardLayout><TrainingTeams /></DashboardLayout></Route>
       <Route path={"/404"} component={NotFound} />
       {/* Final fallback route */}
       <Route component={NotFound} />

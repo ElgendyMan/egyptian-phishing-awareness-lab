@@ -1,4 +1,4 @@
-import { boolean, index, int, mysqlEnum, mysqlTable, text, timestamp, varchar } from "drizzle-orm/mysql-core";
+import { boolean, index, int, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
 
 /**
  * Core user table backing auth flow.
@@ -24,6 +24,59 @@ export const users = mysqlTable("users", {
 
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
+
+/** A signed-in learner can be assigned to one approved awareness team. */
+export const trainingTeamMemberships = mysqlTable(
+  "trainingTeamMemberships",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    groupId: int("groupId").notNull(),
+    userId: int("userId").notNull().unique(),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  table => ({
+    groupIdx: index("training_team_group_idx").on(table.groupId),
+  }),
+);
+
+/** Persistent learner state; answers are limited to the safe in-product training exercises. */
+export const trainingProgress = mysqlTable(
+  "trainingProgress",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    userId: int("userId").notNull().unique(),
+    scenarioDecisions: text("scenarioDecisions").notNull(),
+    quizAnswers: text("quizAnswers").notNull(),
+    completedSessions: text("completedSessions").notNull(),
+    urlChecks: int("urlChecks").default(0).notNull(),
+    scenarioCorrect: int("scenarioCorrect").default(0).notNull(),
+    quizScore: int("quizScore").default(0).notNull(),
+    readiness: int("readiness").default(0).notNull(),
+    streakDays: int("streakDays").default(0).notNull(),
+    lastCompletedDate: varchar("lastCompletedDate", { length: 10 }),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  table => ({
+    readinessIdx: index("training_progress_readiness_idx").on(table.readiness),
+  }),
+);
+
+/** Earned achievements are stored as keys only, without capturing sensitive training content. */
+export const trainingAchievements = mysqlTable(
+  "trainingAchievements",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    userId: int("userId").notNull(),
+    achievementKey: varchar("achievementKey", { length: 80 }).notNull(),
+    earnedAt: timestamp("earnedAt").defaultNow().notNull(),
+  },
+  table => ({
+    userAchievementUnique: uniqueIndex("training_achievement_user_key_unique").on(table.userId, table.achievementKey),
+    userIdx: index("training_achievement_user_idx").on(table.userId),
+  }),
+);
 
 /**
  * Participant data is deliberately pseudonymous. The application does not
@@ -160,6 +213,9 @@ export const adminNotifications = mysqlTable(
 
 export type ParticipantGroup = typeof participantGroups.$inferSelect;
 export type Participant = typeof participants.$inferSelect;
+export type TrainingTeamMembership = typeof trainingTeamMemberships.$inferSelect;
+export type TrainingProgress = typeof trainingProgress.$inferSelect;
+export type TrainingAchievement = typeof trainingAchievements.$inferSelect;
 export type Campaign = typeof campaigns.$inferSelect;
 export type CampaignAssignment = typeof campaignAssignments.$inferSelect;
 export type SimulationEvent = typeof simulationEvents.$inferSelect;

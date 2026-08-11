@@ -11,6 +11,9 @@ import {
   participantGroups,
   participants,
   simulationEvents,
+  trainingAchievements,
+  trainingProgress,
+  trainingTeamMemberships,
   users,
 } from "../drizzle/schema";
 import { ENV } from "./_core/env";
@@ -58,6 +61,260 @@ export async function getUserByOpenId(openId: string) {
   if (!db) return undefined;
   const result = await db.select().from(users).where(eq(users.openId, openId)).limit(1);
   return result[0];
+}
+
+export type TrainingProgressInput = {
+  decisions: Record<string, "مشبوهة" | "آمنة">;
+  quizAnswers: Record<string, number>;
+  urlChecks: number;
+  scenarioCorrect: number;
+  quizScore: number;
+  readiness: number;
+};
+
+type TrainingProgressState = TrainingProgressInput & {
+  completedSessions: string[];
+  streakDays: number;
+  lastCompletedDate?: string;
+};
+
+const emptyTrainingProgress: TrainingProgressState = {
+  decisions: {},
+  quizAnswers: {},
+  completedSessions: [],
+  urlChecks: 0,
+  scenarioCorrect: 0,
+  quizScore: 0,
+  readiness: 0,
+  streakDays: 0,
+};
+
+function parseStoredObject<T extends Record<string, unknown>>(value: string, fallback: T) {
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as T : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function parseStoredDates(value: string) {
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.filter(item => typeof item === "string").slice(0, 8) : [];
+  } catch {
+    return [];
+  }
+}
+
+function asTrainingState(row: typeof trainingProgress.$inferSelect | undefined): TrainingProgressState {
+  if (!row) return emptyTrainingProgress;
+  return {
+    decisions: parseStoredObject(row.scenarioDecisions, {}) as Record<string, "مشبوهة" | "آمنة">,
+    quizAnswers: parseStoredObject(row.quizAnswers, {}) as Record<string, number>,
+    completedSessions: parseStoredDates(row.completedSessions),
+    urlChecks: row.urlChecks,
+    scenarioCorrect: row.scenarioCorrect,
+    quizScore: row.quizScore,
+    readiness: row.readiness,
+    streakDays: row.streakDays,
+    lastCompletedDate: row.lastCompletedDate ?? undefined,
+  };
+}
+
+export function achievementKeysForProgress(progress: Pick<TrainingProgressInput, "scenarioCorrect" | "quizScore" | "urlChecks" | "readiness"> & Pick<TrainingProgressState, "streakDays">) {
+  const keys: string[] = [];
+  if (progress.scenarioCorrect >= 3) keys.push("inbox-spotter");
+  if (progress.urlChecks >= 2) keys.push("link-sleuth");
+  if (progress.quizScore >= 75) keys.push("decision-ready");
+  if (progress.streakDays >= 3) keys.push("consistent-practice");
+  if (progress.readiness >= 85) keys.push("lab-ready");
+  return keys;
+}
+
+export async function getTrainingProgressForUser(userId: number) {
+  const db = await requireDb();
+  const [progressRows, achievementRows, membershipRows] = await Promise.all([
+    db.select().from(trainingProgress).where(eq(trainingProgress.userId, userId)).limit(1),
+    db.select({ achievementKey: trainingAchievements.achievementKey, earnedAt: trainingAchievements.earnedAt }).from(trainingAchievements).where(eq(trainingAchievements.userId, userId)),
+    db.select().from(trainingTeamMemberships).where(eq(trainingTeamMemberships.userId, userId)).limit(1),
+  ]);
+  const membership = membershipRows[0];
+  const teamRows = membership
+    ? await db.select({ id: participantGroups.id, name: participantGroups.name }).from(participantGroups).where(eq(participantGroups.id, membership.groupId)).limit(1)
+    : [];
+  return {
+    state: asTrainingState(progressRows[0]),
+    achievements: achievementRows.map(row => ({ key: row.achievementKey, earnedAt: row.earnedAt })),
+    team: teamRows[0] ?? null,
+  };
+}
+
+export async function saveTrainingProgressForUser(userId: number, input: TrainingProgressInput) {
+  const db = await requireDb();
+  const currentRows = await db.select().from(trainingProgress).where(eq(trainingProgress.userId, userId)).limit(1);
+  const current = asTrainingState(currentRows[0]);
+  const safeInput: TrainingProgressInput = {
+    decisions: input.decisions,
+    quizAnswers: input.quizAnswers,
+    urlChecks: Math.max(0, Math.min(20, input.urlChecks)),
+    scenarioCorrect: Math.max(0, Math.min(3, input.scenarioCorrect)),
+    quizScore: Math.max(0, Math.min(100, input.quizScore)),
+    readiness: Math.max(0, Math.min(100, input.readiness)),
+  };
+  const values = {
+    userId,
+    scenarioDecisions: JSON.stringify(safeInput.decisions),
+    quizAnswers: JSON.stringify(safeInput.quizAnswers),
+    completedSessions: JSON.stringify(current.completedSessions),
+    urlChecks: safeInput.urlChecks,
+    scenarioCorrect: safeInput.scenarioCorrect,
+    quizScore: safeInput.quizScore,
+    readiness: safeInput.readiness,
+    streakDays: current.streakDays,
+    lastCompletedDate: current.lastCompletedDate ?? null,
+  };
+  await db.insert(trainingProgress).values(values).onDuplicateKeyUpdate({
+    set: {
+      scenarioDecisions: values.scenarioDecisions,
+      quizAnswers: values.quizAnswers,
+      urlChecks: values.urlChecks,
+      scenarioCorrect: values.scenarioCorrect,
+      quizScore: values.quizScore,
+      readiness: values.readiness,
+    },
+  });
+  const keys = achievementKeysForProgress({ ...safeInput, streakDays: current.streakDays });
+  for (const achievementKey of keys) {
+    await db.insert(trainingAchievements).values({ userId, achievementKey }).onDuplicateKeyUpdate({ set: { achievementKey } });
+  }
+  return getTrainingProgressForUser(userId);
+}
+
+export async function completeTrainingSessionForUser(userId: number, dayKey: string) {
+  const db = await requireDb();
+  const currentRows = await db.select().from(trainingProgress).where(eq(trainingProgress.userId, userId)).limit(1);
+  const current = asTrainingState(currentRows[0]);
+  const previousDay = new Date(`${dayKey}T12:00:00Z`);
+  previousDay.setUTCDate(previousDay.getUTCDate() - 1);
+  const yesterdayKey = previousDay.toISOString().slice(0, 10);
+  const alreadyRecorded = current.completedSessions.includes(dayKey);
+  const completedSessions = alreadyRecorded ? current.completedSessions : [dayKey, ...current.completedSessions].slice(0, 8);
+  const streakDays = alreadyRecorded ? current.streakDays : current.lastCompletedDate === yesterdayKey ? current.streakDays + 1 : 1;
+  const values = {
+    userId,
+    scenarioDecisions: JSON.stringify(current.decisions),
+    quizAnswers: JSON.stringify(current.quizAnswers),
+    completedSessions: JSON.stringify(completedSessions),
+    urlChecks: current.urlChecks,
+    scenarioCorrect: current.scenarioCorrect,
+    quizScore: current.quizScore,
+    readiness: current.readiness,
+    streakDays,
+    lastCompletedDate: alreadyRecorded ? current.lastCompletedDate ?? null : dayKey,
+  };
+  await db.insert(trainingProgress).values(values).onDuplicateKeyUpdate({
+    set: {
+      completedSessions: values.completedSessions,
+      streakDays: values.streakDays,
+      lastCompletedDate: values.lastCompletedDate,
+    },
+  });
+  const keys = achievementKeysForProgress({ ...current, streakDays });
+  for (const achievementKey of keys) {
+    await db.insert(trainingAchievements).values({ userId, achievementKey }).onDuplicateKeyUpdate({ set: { achievementKey } });
+  }
+  return getTrainingProgressForUser(userId);
+}
+
+export async function resetTrainingProgressForUser(userId: number) {
+  const db = await requireDb();
+  await Promise.all([
+    db.delete(trainingProgress).where(eq(trainingProgress.userId, userId)),
+    db.delete(trainingAchievements).where(eq(trainingAchievements.userId, userId)),
+  ]);
+  return getTrainingProgressForUser(userId);
+}
+
+type TrainingTeamSummaryInput = {
+  groups: Array<{ id: number; name: string; description: string | null }>;
+  memberships: Array<{ groupId: number; userId: number }>;
+  progressRows: Array<{ userId: number; readiness: number; quizScore: number; scenarioCorrect: number }>;
+  achievements: Array<{ userId: number }>;
+};
+
+const average = (values: number[]) => values.length ? Math.round(values.reduce((sum, value) => sum + value, 0) / values.length) : 0;
+
+export function summarizeTrainingTeams(input: TrainingTeamSummaryInput) {
+  return input.groups.map(group => {
+    const memberIds = input.memberships.filter(member => member.groupId === group.id).map(member => member.userId);
+    const progress = input.progressRows.filter(item => memberIds.includes(item.userId));
+    const privacyThresholdMet = progress.length >= 3;
+    const readiness = average(progress.map(item => item.readiness));
+    const completed = progress.filter(item => item.readiness >= 75).length;
+    const achievementCount = input.achievements.filter(item => memberIds.includes(item.userId)).length;
+    const recommendation = progress.length === 0
+      ? "عيّن المتدربين للفريق ثم اطلب منهم بدء المختبر لتظهر مؤشرات مجمّعة."
+      : !privacyThresholdMet
+        ? "تُخفى المقارنة إلى أن يكتمل تقدم ثلاثة متدربين على الأقل لحماية الخصوصية."
+        : readiness < 60
+          ? "ركّز على محاكاة الرسائل وقراءة مؤشرات الاستعجال قبل الانتقال للاختبار."
+          : readiness < 75
+            ? "عزّز فحص الروابط والإبلاغ داخل الفريق لرفع الجاهزية."
+            : "الجاهزية جيدة؛ أضف سيناريوهات متدرجة للحفاظ على مستوى الفريق.";
+    return {
+      groupId: group.id,
+      name: group.name,
+      description: group.description,
+      trainingMemberCount: memberIds.length,
+      engagedMemberCount: progress.length,
+      privacyThresholdMet,
+      averageReadiness: privacyThresholdMet ? readiness : null,
+      averageQuizScore: privacyThresholdMet ? average(progress.map(item => item.quizScore)) : null,
+      averageScenarioCorrect: privacyThresholdMet ? average(progress.map(item => item.scenarioCorrect)) : null,
+      completionRate: privacyThresholdMet ? percentage(completed, progress.length) : null,
+      achievementCount: privacyThresholdMet ? achievementCount : null,
+      recommendation,
+    };
+  });
+}
+
+export async function getTrainingAdminOverview() {
+  const db = await requireDb();
+  const [groups, memberships, progressRows, achievements, userRows] = await Promise.all([
+    db.select().from(participantGroups),
+    db.select({ groupId: trainingTeamMemberships.groupId, userId: trainingTeamMemberships.userId }).from(trainingTeamMemberships),
+    db.select({ userId: trainingProgress.userId, readiness: trainingProgress.readiness, quizScore: trainingProgress.quizScore, scenarioCorrect: trainingProgress.scenarioCorrect }).from(trainingProgress),
+    db.select({ userId: trainingAchievements.userId }).from(trainingAchievements),
+    db.select({ id: users.id, name: users.name, role: users.role }).from(users),
+  ]);
+  const teams = summarizeTrainingTeams({ groups, memberships, progressRows, achievements });
+  const teamByUserId = new Map(memberships.map(member => [member.userId, member.groupId]));
+  return {
+    teams,
+    users: userRows.filter(user => user.role !== "admin").map(user => ({
+      userId: user.id,
+      displayName: user.name?.trim() || `مستخدم #${user.id}`,
+      groupId: teamByUserId.get(user.id) ?? null,
+    })),
+    privacyNotice: "لا تعرض هذه اللوحة نتائج الأفراد؛ تظهر مؤشرات الفريق فقط بعد وجود ثلاثة متدربين لديهم تقدم مسجل على الأقل.",
+  };
+}
+
+export async function createTrainingTeam(input: { name: string; description?: string }) {
+  return createGroup(input);
+}
+
+export async function assignUserToTrainingTeam(input: { userId: number; groupId: number }) {
+  const db = await requireDb();
+  const [groupRows, userRows] = await Promise.all([
+    db.select({ id: participantGroups.id }).from(participantGroups).where(eq(participantGroups.id, input.groupId)).limit(1),
+    db.select({ id: users.id, role: users.role }).from(users).where(eq(users.id, input.userId)).limit(1),
+  ]);
+  if (!groupRows[0]) throw new Error("الفريق المحدد غير موجود.");
+  if (!userRows[0] || userRows[0].role === "admin") throw new Error("المستخدم المحدد غير متاح للإسناد إلى فريق تدريبي.");
+  await db.insert(trainingTeamMemberships).values(input).onDuplicateKeyUpdate({ set: { groupId: input.groupId } });
+  return { success: true } as const;
 }
 
 export async function getAwarenessSnapshot() {

@@ -21,7 +21,7 @@ import {
 } from "@/components/ui/sidebar";
 import { startLogin } from "@/const";
 import { useIsMobile } from "@/hooks/useMobile";
-import { Activity, BookOpenCheck, Flag, GraduationCap, LayoutDashboard, LogOut, PanelLeft, ShieldAlert, ShieldCheck, Users } from "lucide-react";
+import { Activity, BarChart3, BookOpenCheck, Flag, GraduationCap, LayoutDashboard, LogOut, PanelLeft, ShieldAlert, ShieldCheck, Users } from "lucide-react";
 import { CSSProperties, useEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { DashboardLayoutSkeleton } from './DashboardLayoutSkeleton';
@@ -36,6 +36,7 @@ const menuItems = [
   { icon: BookOpenCheck, label: "مكتبة السيناريوهات", path: "/library" },
   { icon: BookOpenCheck, label: "التوعية", path: "/awareness" },
   { icon: GraduationCap, label: "مختبر المتدرب", path: "/lab" },
+  { icon: BarChart3, label: "جاهزية الفرق", path: "/training-teams" },
 ];
 
 const SIDEBAR_WIDTH_KEY = "sidebar-width";

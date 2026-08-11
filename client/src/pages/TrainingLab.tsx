@@ -1,8 +1,11 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { useAuth } from "@/_core/hooks/useAuth";
 import { Progress } from "@/components/ui/progress";
+import { startLogin } from "@/const";
 import { cn } from "@/lib/utils";
+import { trpc } from "@/lib/trpc";
 import {
   analyzeTrainingUrl,
   calculateReadiness,
@@ -38,6 +41,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 import { Link } from "wouter";
 
 type Decision = "مشبوهة" | "آمنة";
@@ -50,8 +54,7 @@ type LabState = {
   lastCompletedDate?: string;
 };
 
-const STORAGE_KEY = "phish-lab-progress-v1";
-const defaultState: LabState = { decisions: {}, quizAnswers: {}, urlChecks: 0, completedSessions: [], streakDays: 1 };
+const defaultState: LabState = { decisions: {}, quizAnswers: {}, urlChecks: 0, completedSessions: [], streakDays: 0 };
 
 const riskStyles: Record<RiskLevel, { label: string; className: string }> = {
   low: { label: "قراءة أولية هادئة", className: "bg-emerald-100 text-emerald-800" },
@@ -59,14 +62,19 @@ const riskStyles: Record<RiskLevel, { label: string; className: string }> = {
   high: { label: "مؤشرات قوية للتوقف", className: "bg-rose-100 text-rose-800" },
 };
 
-function loadStoredState(): LabState {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (!saved) return defaultState;
-    return { ...defaultState, ...JSON.parse(saved) };
-  } catch {
-    return defaultState;
-  }
+function toProgressPayload(state: LabState) {
+  const decisions = Object.fromEntries(Object.entries(state.decisions).filter(([, value]) => value !== undefined)) as Record<string, Decision>;
+  const quizAnswers = Object.fromEntries(Object.entries(state.quizAnswers).filter(([, value]) => value !== undefined)) as Record<string, number>;
+  const scenarioCorrect = trainingScenarios.filter(scenario => decisions[scenario.id] === scenario.category).length;
+  const quiz = scoreQuiz(quizAnswers);
+  return {
+    decisions,
+    quizAnswers,
+    urlChecks: state.urlChecks,
+    scenarioCorrect,
+    quizScore: quiz.percentage,
+    readiness: calculateReadiness({ scenarioCorrect, scenarioTotal: trainingScenarios.length, quizScore: quiz.percentage, urlChecks: state.urlChecks }),
+  };
 }
 
 function readinessLabel(score: number) {
@@ -76,15 +84,64 @@ function readinessLabel(score: number) {
 }
 
 export default function TrainingLab() {
-  const [state, setState] = useState<LabState>(loadStoredState);
+  const { isAuthenticated, loading: authLoading } = useAuth();
+  const utils = trpc.useUtils();
+  const progressQuery = trpc.training.progress.useQuery(undefined, { enabled: isAuthenticated, retry: false, refetchOnWindowFocus: false });
+  const [state, setState] = useState<LabState>(defaultState);
   const [activeScenarioId, setActiveScenarioId] = useState(trainingScenarios[0].id);
   const [urlInput, setUrlInput] = useState("");
   const [didCheckUrl, setDidCheckUrl] = useState(false);
   const [showQuizResults, setShowQuizResults] = useState(false);
+  const [remoteStateLoaded, setRemoteStateLoaded] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<"idle" | "restoring" | "restored" | "saving" | "saved" | "error">("idle");
+
+  const saveProgressMutation = trpc.training.saveProgress.useMutation({
+    onMutate: () => setSyncStatus("saving"),
+    onSuccess: () => setSyncStatus("saved"),
+    onError: () => {
+      setSyncStatus("error");
+      toast.error("تعذر حفظ التقدم الآن. جرّب مرة أخرى بعد قليل.");
+    },
+  });
+  const completeSessionMutation = trpc.training.completeSession.useMutation({
+    onSuccess: async data => {
+      setState({ ...data.state });
+      await utils.training.progress.invalidate();
+      toast.success("اتسجلت جلسة التدريب واتحدّثت إنجازاتك.");
+    },
+    onError: () => toast.error("تعذر تسجيل الجلسة. لم نفقد تقدمك داخل الصفحة."),
+  });
+  const resetProgressMutation = trpc.training.resetProgress.useMutation({
+    onSuccess: async data => {
+      setState({ ...data.state });
+      setShowQuizResults(false);
+      setDidCheckUrl(false);
+      await utils.training.progress.invalidate();
+      toast.success("تمت إعادة ضبط تقدمك المحفوظ.");
+    },
+    onError: () => toast.error("تعذر إعادة ضبط التقدم المحفوظ."),
+  });
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  }, [state]);
+    if (!isAuthenticated) {
+      setRemoteStateLoaded(false);
+      setSyncStatus("idle");
+      return;
+    }
+    if (progressQuery.isFetching) setSyncStatus("restoring");
+    if (progressQuery.error) setSyncStatus("error");
+    if (!progressQuery.data) return;
+    setState({ ...progressQuery.data.state });
+    setRemoteStateLoaded(true);
+    setSyncStatus("restored");
+  }, [isAuthenticated, progressQuery.data, progressQuery.error, progressQuery.isFetching]);
+
+  useEffect(() => {
+    if (!isAuthenticated || !remoteStateLoaded) return;
+    saveProgressMutation.mutate(toProgressPayload(state));
+    // Progress is deliberately saved only when the signed-in learner changes their in-product state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state, isAuthenticated, remoteStateLoaded]);
 
   const activeScenario = trainingScenarios.find(scenario => scenario.id === activeScenarioId) ?? trainingScenarios[0];
   const decision = state.decisions[activeScenario.id];
@@ -119,18 +176,8 @@ export default function TrainingLab() {
   };
 
   const finishSession = () => {
-    updateState(current => {
-      const alreadyRecorded = current.completedSessions.includes(today);
-      const yesterday = new Date();
-      yesterday.setDate(yesterday.getDate() - 1);
-      const yesterdayKey = yesterday.toLocaleDateString("en-CA");
-      return {
-        ...current,
-        completedSessions: alreadyRecorded ? current.completedSessions : [today, ...current.completedSessions].slice(0, 8),
-        streakDays: alreadyRecorded ? current.streakDays : current.lastCompletedDate === yesterdayKey ? current.streakDays + 1 : 1,
-        lastCompletedDate: alreadyRecorded ? current.lastCompletedDate : today,
-      };
-    });
+    if (!isAuthenticated) return startLogin();
+    completeSessionMutation.mutate({ dayKey: today });
   };
 
   return (
@@ -142,13 +189,14 @@ export default function TrainingLab() {
             <span>مختبر الوعي</span>
           </Link>
           <div className="flex items-center gap-2">
-            <Badge variant="secondary" className="hidden border-0 bg-teal-50 px-3 py-1 text-teal-800 sm:inline-flex"><Sparkles className="ml-1.5 h-3.5 w-3.5" />تدريب آمن ومحلي</Badge>
+            {isAuthenticated ? <Badge variant="secondary" className={cn("hidden border-0 px-3 py-1 sm:inline-flex", syncStatus === "error" ? "bg-rose-50 text-rose-800" : "bg-teal-50 text-teal-800")}><BadgeCheck className="ml-1.5 h-3.5 w-3.5" />{syncStatus === "restoring" ? "جارٍ استعادة تقدمك" : syncStatus === "saving" ? "جارٍ حفظ تقدمك" : syncStatus === "error" ? "تعذر مزامنة التقدم" : syncStatus === "restored" ? "تمت استعادة تقدمك" : syncStatus === "saved" ? "تم حفظ تقدمك" : progressQuery.data?.team?.name ?? "تقدمك محفوظ بحسابك"}</Badge> : <Button onClick={() => startLogin()} variant="outline" size="sm" className="hidden border-teal-200 text-teal-800 sm:inline-flex">سجّل دخولك للحفظ الدائم</Button>}
             <Link href="/"><Button variant="ghost" size="sm" className="font-bold text-slate-600">لوحة الإدارة<ChevronLeft className="mr-1 h-4 w-4" /></Button></Link>
           </div>
         </div>
       </header>
 
       <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 sm:py-10">
+        {isAuthenticated && progressQuery.error ? <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950"><span>تعذر استعادة تقدمك المحفوظ حالياً. يمكنك الاستمرار وسنحاول الحفظ عند أي تعديل جديد.</span><Button onClick={() => progressQuery.refetch()} variant="outline" size="sm" className="border-amber-300 bg-white text-amber-900 hover:bg-amber-100">إعادة المحاولة</Button></div> : null}
         <section className="relative overflow-hidden rounded-[2rem] bg-slate-950 px-6 py-8 text-white shadow-2xl shadow-slate-950/15 sm:px-9 sm:py-11">
           <div className="absolute -left-16 -top-16 h-56 w-56 rounded-full bg-teal-400/20 blur-3xl" />
           <div className="absolute -bottom-20 right-1/4 h-56 w-56 rounded-full bg-cyan-400/10 blur-3xl" />
@@ -156,7 +204,7 @@ export default function TrainingLab() {
             <div>
               <div className="mb-4 flex items-center gap-2 text-sm font-bold text-teal-300"><BrainCircuit className="h-4 w-4" />مختبر شخصي ضد التصيد</div>
               <h1 className="max-w-3xl text-3xl font-black leading-[1.25] sm:text-5xl">درّب عينك قبل ما أي رسالة تحاول تستعجلك.</h1>
-              <p className="mt-5 max-w-2xl text-sm leading-7 text-slate-300 sm:text-base">محاكاة غير قابلة للإرسال، قراءة محلية للروابط، اختبار بملاحظات فورية، وخطة تتغير تلقائياً حسب قراراتك. لا نفتح روابط ولا نطلب منك بيانات حساسة.</p>
+              <p className="mt-5 max-w-2xl text-sm leading-7 text-slate-300 sm:text-base">محاكاة غير قابلة للإرسال، قراءة محلية للروابط، اختبار بملاحظات فورية، وخطة تتغير تلقائياً حسب قراراتك. لا نفتح روابط ولا نطلب منك بيانات حساسة. {isAuthenticated ? "تقدمك وإنجازاتك محفوظة بحسابك." : "سجّل دخولك لحفظ تقدمك وإنجازاتك بشكل دائم."}</p>
               <div className="mt-7 flex flex-wrap gap-3">
                 <a href="#inbox"><Button className="bg-teal-400 font-black text-slate-950 hover:bg-teal-300">ابدأ المحاكاة<ArrowLeft className="mr-2 h-4 w-4" /></Button></a>
                 <a href="#response"><Button variant="outline" className="border-white/20 bg-white/5 font-bold text-white hover:bg-white/10 hover:text-white">لو شكيت في رسالة، أعمل إيه؟</Button></a>
@@ -213,13 +261,13 @@ export default function TrainingLab() {
               ["احتوِ", "لو أدخلت بيانات، غيّر كلمة المرور من البوابة الرسمية وأبلغ الفريق فوراً."],
             ].map(([title, text], index) => <li key={title} className="flex gap-3"><span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-rose-50 text-xs font-black text-rose-700">{index + 1}</span><div><p className="text-sm font-black text-slate-800">{title}</p><p className="mt-1 text-xs leading-5 text-slate-500">{text}</p></div></li>)}</ol></CardContent></Card>
 
-            <Card className="border-0 bg-teal-700 text-white shadow-lg shadow-teal-700/20"><CardContent className="p-6"><div className="flex items-center justify-between"><div><p className="text-sm font-black">6. ثبّت جلستك</p><p className="mt-1 text-xs leading-5 text-teal-100">سجّل التدريب محلياً واستمر في بناء العادة.</p></div><Award className="h-7 w-7 text-teal-200" /></div><div className="mt-5 grid grid-cols-2 gap-3"><div className="rounded-xl bg-white/10 p-3"><p className="text-2xl font-black">{completedSkills}/3</p><p className="mt-1 text-xs text-teal-100">مهارات مكتملة</p></div><div className="rounded-xl bg-white/10 p-3"><p className="text-2xl font-black">{state.completedSessions.length}</p><p className="mt-1 text-xs text-teal-100">جلسات محفوظة</p></div></div><Button onClick={finishSession} className="mt-5 w-full bg-white font-black text-teal-800 hover:bg-teal-50"><BadgeCheck className="ml-2 h-4 w-4" />تسجيل جلسة التدريب</Button>{state.completedSessions.length ? <p className="mt-3 text-center text-xs text-teal-100">آخر جلسة: {state.completedSessions[0]}</p> : null}</CardContent></Card>
+            <Card className="border-0 bg-teal-700 text-white shadow-lg shadow-teal-700/20"><CardContent className="p-6"><div className="flex items-center justify-between"><div><p className="text-sm font-black">6. ثبّت جلستك</p><p className="mt-1 text-xs leading-5 text-teal-100">{isAuthenticated ? "محفوظة بحسابك وتستمر معك على الأجهزة المختلفة." : "سجّل دخولك لحفظ جلستك وإنجازاتك بشكل دائم."}</p></div><Award className="h-7 w-7 text-teal-200" /></div><div className="mt-5 grid grid-cols-3 gap-3"><div className="rounded-xl bg-white/10 p-3"><p className="text-2xl font-black">{completedSkills}/3</p><p className="mt-1 text-xs text-teal-100">مهارات مكتملة</p></div><div className="rounded-xl bg-white/10 p-3"><p className="text-2xl font-black">{state.completedSessions.length}</p><p className="mt-1 text-xs text-teal-100">جلسات محفوظة</p></div><div className="rounded-xl bg-white/10 p-3"><p className="text-2xl font-black">{progressQuery.data?.achievements.length ?? 0}</p><p className="mt-1 text-xs text-teal-100">إنجازات</p></div></div><Button disabled={authLoading || completeSessionMutation.isPending} onClick={finishSession} className="mt-5 w-full bg-white font-black text-teal-800 hover:bg-teal-50"><BadgeCheck className="ml-2 h-4 w-4" />{isAuthenticated ? completeSessionMutation.isPending ? "جارٍ الحفظ..." : "تسجيل جلسة التدريب" : "سجّل دخولك للحفظ"}</Button>{saveProgressMutation.isPending ? <p className="mt-3 text-center text-xs text-teal-100">جارٍ حفظ تقدمك...</p> : state.completedSessions.length ? <p className="mt-3 text-center text-xs text-teal-100">آخر جلسة: {state.completedSessions[0]}</p> : null}</CardContent></Card>
           </div>
         </section>
 
-        <section className="mt-9 grid gap-4 md:grid-cols-3"><Card className="border-slate-100 bg-white shadow-sm"><CardContent className="p-5"><Clock3 className="h-5 w-5 text-teal-700" /><h3 className="mt-4 font-black text-slate-900">7. قرارات بدون استعجال</h3><p className="mt-2 text-sm leading-7 text-slate-500">القاعدة العملية: خذ عشر ثوانٍ قبل أي طلب مفاجئ. الضغط الزائف يصبح أضعف لما توقف.</p></CardContent></Card><Card className="border-slate-100 bg-white shadow-sm"><CardContent className="p-5"><MousePointerClick className="h-5 w-5 text-violet-700" /><h3 className="mt-4 font-black text-slate-900">8. لا توجد نقرات فعلية</h3><p className="mt-2 text-sm leading-7 text-slate-500">المحتوى تعليمي بالكامل. لا يرسل رسائل، لا يجمع كلمات مرور، ولا يفتح أي رابط.</p></CardContent></Card><Card className="border-slate-100 bg-white shadow-sm"><CardContent className="p-5"><CircleAlert className="h-5 w-5 text-rose-700" /><h3 className="mt-4 font-black text-slate-900">9. الخصوصية أولاً</h3><p className="mt-2 text-sm leading-7 text-slate-500">تقدم المختبر يُحفظ في متصفحك لتجربة التدريب فقط. لا يُستخدم لقياس موظفين أو مراقبتهم.</p></CardContent></Card></section>
+        <section className="mt-9 grid gap-4 md:grid-cols-3"><Card className="border-slate-100 bg-white shadow-sm"><CardContent className="p-5"><Clock3 className="h-5 w-5 text-teal-700" /><h3 className="mt-4 font-black text-slate-900">7. قرارات بدون استعجال</h3><p className="mt-2 text-sm leading-7 text-slate-500">القاعدة العملية: خذ عشر ثوانٍ قبل أي طلب مفاجئ. الضغط الزائف يصبح أضعف لما توقف.</p></CardContent></Card><Card className="border-slate-100 bg-white shadow-sm"><CardContent className="p-5"><MousePointerClick className="h-5 w-5 text-violet-700" /><h3 className="mt-4 font-black text-slate-900">8. لا توجد نقرات فعلية</h3><p className="mt-2 text-sm leading-7 text-slate-500">المحتوى تعليمي بالكامل. لا يرسل رسائل، لا يجمع كلمات مرور، ولا يفتح أي رابط.</p></CardContent></Card><Card className="border-slate-100 bg-white shadow-sm"><CardContent className="p-5"><CircleAlert className="h-5 w-5 text-rose-700" /><h3 className="mt-4 font-black text-slate-900">9. خصوصية القياس</h3><p className="mt-2 text-sm leading-7 text-slate-500">التقدم محفوظ بحساب المتدرب. لوحة المدير تعرض تجميع الفرق فقط، ولا تُظهر نتائج الأفراد.</p></CardContent></Card></section>
 
-        <footer className="mt-10 flex flex-col items-center justify-between gap-3 border-t border-slate-200 py-6 text-center text-xs leading-6 text-slate-500 sm:flex-row sm:text-right"><span>مختبر الوعي — مساحة تدريبية دفاعية تساعدك تتوقف، تتحقق، وتبلغ.</span><button type="button" onClick={() => { localStorage.removeItem(STORAGE_KEY); setState(defaultState); setShowQuizResults(false); setDidCheckUrl(false); }} className="inline-flex items-center gap-1 font-bold text-slate-500 hover:text-rose-700"><RefreshCcw className="h-3.5 w-3.5" />إعادة ضبط تقدمي المحلي</button></footer>
+        <footer className="mt-10 flex flex-col items-center justify-between gap-3 border-t border-slate-200 py-6 text-center text-xs leading-6 text-slate-500 sm:flex-row sm:text-right"><span>مختبر الوعي — مساحة تدريبية دفاعية تساعدك تتوقف، تتحقق، وتبلغ.</span>{isAuthenticated ? <button type="button" disabled={resetProgressMutation.isPending} onClick={() => resetProgressMutation.mutate()} className="inline-flex items-center gap-1 font-bold text-slate-500 hover:text-rose-700 disabled:opacity-60"><RefreshCcw className="h-3.5 w-3.5" />{resetProgressMutation.isPending ? "جارٍ إعادة الضبط..." : "إعادة ضبط تقدمي المحفوظ"}</button> : <button type="button" onClick={() => startLogin()} className="inline-flex items-center gap-1 font-bold text-teal-700 hover:text-teal-800"><BadgeCheck className="h-3.5 w-3.5" />سجّل دخولك للحفظ الدائم</button>}</footer>
       </main>
     </div>
   );
