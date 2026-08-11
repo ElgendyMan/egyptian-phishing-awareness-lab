@@ -12,7 +12,10 @@ import { Link } from "wouter";
 export default function JoinTrainingTeam() {
   const { isAuthenticated, loading } = useAuth();
   const utils = trpc.useUtils();
-  const [code, setCode] = useState("");
+  const [code, setCode] = useState(() => {
+    if (typeof window === "undefined") return "";
+    return new URLSearchParams(window.location.search).get("code")?.trim().toUpperCase().slice(0, 32) ?? "";
+  });
   const joinMutation = trpc.training.joinTeam.useMutation({
     onSuccess: async data => {
       setCode("");

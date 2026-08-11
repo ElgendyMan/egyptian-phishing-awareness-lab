@@ -192,7 +192,15 @@ export const simulationEvents = mysqlTable(
 );
 
 /** Administrative actions only; never stores participant identity or network metadata. */
-export const auditActionType = mysqlEnum("auditActionType", ["campaign_created", "campaign_activated", "campaign_archived", "notification_read"]);
+export const auditActionType = mysqlEnum("auditActionType", [
+  "campaign_created",
+  "campaign_activated",
+  "campaign_archived",
+  "notification_read",
+  "join_code_created",
+  "join_code_revoked",
+  "join_code_used",
+]);
 
 export const auditLogs = mysqlTable(
   "auditLogs",
@@ -201,11 +209,15 @@ export const auditLogs = mysqlTable(
     actorUserId: int("actorUserId"),
     action: auditActionType.notNull(),
     campaignId: int("campaignId"),
+    groupId: int("groupId"),
+    joinCodeId: int("joinCodeId"),
     details: varchar("details", { length: 500 }),
     createdAt: timestamp("createdAt").defaultNow().notNull(),
   },
   table => ({
     auditCampaignIdx: index("audit_campaign_idx").on(table.campaignId),
+    auditGroupIdx: index("audit_group_idx").on(table.groupId),
+    auditJoinCodeIdx: index("audit_join_code_idx").on(table.joinCodeId),
     auditCreatedIdx: index("audit_created_idx").on(table.createdAt),
   }),
 );

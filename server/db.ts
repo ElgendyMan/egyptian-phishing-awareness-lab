@@ -318,6 +318,25 @@ export async function createTrainingTeam(input: { name: string; description?: st
   return createGroup(input);
 }
 
+export async function getTeamDetailedReport(groupId: number) {
+  const overview = await getTrainingAdminOverview();
+  const team = overview.teams.find(item => item.groupId === groupId);
+  if (!team) throw new Error("الفريق المحدد غير موجود.");
+
+  const now = new Date();
+  const teamCodes = overview.joinCodes.filter(code => code.groupId === groupId);
+  return {
+    generatedAt: now,
+    team,
+    joinCodeActivity: {
+      issuedCount: teamCodes.length,
+      activeCount: teamCodes.filter(code => code.isActive && (!code.expiresAt || code.expiresAt > now)).length,
+      usedCount: teamCodes.reduce((total, code) => total + code.usedCount, 0),
+    },
+    privacyNotice: overview.privacyNotice,
+  };
+}
+
 export async function assignUserToTrainingTeam(input: { userId: number; groupId: number }) {
   const db = await requireDb();
   const [groupRows, userRows] = await Promise.all([
@@ -330,25 +349,63 @@ export async function assignUserToTrainingTeam(input: { userId: number; groupId:
   return { success: true } as const;
 }
 
+export type JoinCodeAuditAction = "join_code_created" | "join_code_revoked" | "join_code_used";
+
+/** Stores only operational IDs and an action type; no code value, name, IP, or device data. */
+export async function logJoinCodeAuditEvent(input: { actorUserId: number; action: JoinCodeAuditAction; joinCodeId: number; groupId: number }) {
+  const db = await requireDb();
+  await db.insert(auditLogs).values({
+    actorUserId: input.actorUserId,
+    action: input.action,
+    groupId: input.groupId,
+    joinCodeId: input.joinCodeId,
+    details: null,
+  });
+}
+
+export async function getJoinCodeAuditLog(input?: { groupId?: number; limit?: number }) {
+  const db = await requireDb();
+  const limit = Math.min(Math.max(input?.limit ?? 100, 1), 200);
+  const selection = {
+    id: auditLogs.id,
+    action: auditLogs.action,
+    groupId: auditLogs.groupId,
+    joinCodeId: auditLogs.joinCodeId,
+    createdAt: auditLogs.createdAt,
+  };
+  const actionFilter = sql`${auditLogs.action} in ('join_code_created', 'join_code_revoked', 'join_code_used')`;
+  if (input?.groupId) {
+    return db.select(selection).from(auditLogs).where(and(eq(auditLogs.groupId, input.groupId), actionFilter)).orderBy(desc(auditLogs.createdAt)).limit(limit);
+  }
+  return db.select(selection).from(auditLogs).where(actionFilter).orderBy(desc(auditLogs.createdAt)).limit(limit);
+}
+
 export async function createTrainingTeamJoinCode(input: { groupId: number; createdByUserId: number; maxUses?: number; expiresAt?: Date }) {
   const db = await requireDb();
   const [group] = await db.select({ id: participantGroups.id }).from(participantGroups).where(eq(participantGroups.id, input.groupId)).limit(1);
   if (!group) throw new Error("الفريق المحدد غير موجود.");
 
   const code = nanoid(12).toUpperCase();
-  await db.insert(trainingTeamJoinCodes).values({
+  const result = await db.insert(trainingTeamJoinCodes).values({
     groupId: input.groupId,
     code,
     maxUses: input.maxUses ?? null,
     expiresAt: input.expiresAt ?? null,
     createdByUserId: input.createdByUserId,
   });
+  const joinCodeId = Number(result[0].insertId);
+  await logJoinCodeAuditEvent({ actorUserId: input.createdByUserId, action: "join_code_created", joinCodeId, groupId: input.groupId });
   return { code };
 }
 
-export async function revokeTrainingTeamJoinCode(input: { codeId: number }) {
+export async function revokeTrainingTeamJoinCode(input: { codeId: number; actorUserId: number }) {
   const db = await requireDb();
-  await db.update(trainingTeamJoinCodes).set({ isActive: false }).where(eq(trainingTeamJoinCodes.id, input.codeId));
+  const [joinCode] = await db.select({ id: trainingTeamJoinCodes.id, groupId: trainingTeamJoinCodes.groupId, isActive: trainingTeamJoinCodes.isActive }).from(trainingTeamJoinCodes).where(eq(trainingTeamJoinCodes.id, input.codeId)).limit(1);
+  if (!joinCode) throw new Error("رمز الانضمام المحدد غير موجود.");
+  if (joinCode.isActive) {
+    await db.update(trainingTeamJoinCodes).set({ isActive: false }).where(eq(trainingTeamJoinCodes.id, input.codeId));
+    await logJoinCodeAuditEvent({ actorUserId: input.actorUserId, action: "join_code_revoked", joinCodeId: joinCode.id, groupId: joinCode.groupId });
+  }
   return { success: true } as const;
 }
 
@@ -357,7 +414,7 @@ export async function joinTrainingTeamWithCode(input: { userId: number; code: st
   const normalizedCode = input.code.trim().toUpperCase();
   if (!normalizedCode) throw new Error("اكتب رمز الانضمام أولاً.");
 
-  return db.transaction(async tx => {
+  const outcome = await db.transaction(async tx => {
     const [joinCode] = await tx.select().from(trainingTeamJoinCodes).where(eq(trainingTeamJoinCodes.code, normalizedCode)).limit(1);
     if (!joinCode) throw new Error("رمز الانضمام غير صالح أو تم إلغاؤه.");
     const now = new Date();
@@ -368,7 +425,7 @@ export async function joinTrainingTeamWithCode(input: { userId: number; code: st
     if (!team) throw new Error("الفريق المرتبط بهذا الرمز لم يعد متاحاً.");
 
     const [membership] = await tx.select().from(trainingTeamMemberships).where(eq(trainingTeamMemberships.userId, input.userId)).limit(1);
-    if (membership?.groupId === team.id) return { success: true as const, alreadyJoined: true, team };
+    if (membership?.groupId === team.id) return { success: true as const, alreadyJoined: true, team, joinCodeId: joinCode.id };
 
     const atomicAvailability = [
       eq(trainingTeamJoinCodes.id, joinCode.id),
@@ -381,8 +438,12 @@ export async function joinTrainingTeamWithCode(input: { userId: number; code: st
     if (!rawResult.affectedRows) throw new Error("رمز الانضمام لم يعد متاحاً. جرّب رمزاً آخر.");
 
     await tx.insert(trainingTeamMemberships).values({ userId: input.userId, groupId: team.id }).onDuplicateKeyUpdate({ set: { groupId: team.id } });
-    return { success: true as const, alreadyJoined: false, team };
+    return { success: true as const, alreadyJoined: false, team, joinCodeId: joinCode.id };
   });
+  if (!outcome.alreadyJoined) {
+    await logJoinCodeAuditEvent({ actorUserId: input.userId, action: "join_code_used", joinCodeId: outcome.joinCodeId, groupId: outcome.team.id });
+  }
+  return { success: outcome.success, alreadyJoined: outcome.alreadyJoined, team: outcome.team };
 }
 
 export async function getAwarenessSnapshot() {

@@ -4,7 +4,9 @@ import {
   completeTrainingSessionForUser,
   createTrainingTeamJoinCode,
   createTrainingTeam,
+  getJoinCodeAuditLog,
   getTrainingAdminOverview,
+  getTeamDetailedReport,
   getTrainingProgressForUser,
   joinTrainingTeamWithCode,
   resetTrainingProgressForUser,
@@ -39,6 +41,8 @@ export const trainingRouter = router({
       const expiresAt = input.expiresInDays ? new Date(Date.now() + input.expiresInDays * 86_400_000) : undefined;
       return createTrainingTeamJoinCode({ groupId: input.groupId, maxUses: input.maxUses, expiresAt, createdByUserId: ctx.user.id });
     }),
-    revokeJoinCode: adminProcedure.input(z.object({ codeId: z.number().int().positive() })).mutation(({ input }) => revokeTrainingTeamJoinCode(input)),
+    revokeJoinCode: adminProcedure.input(z.object({ codeId: z.number().int().positive() })).mutation(({ ctx, input }) => revokeTrainingTeamJoinCode({ ...input, actorUserId: ctx.user.id })),
+    auditLog: adminProcedure.input(z.object({ groupId: z.number().int().positive().optional(), limit: z.number().int().min(1).max(200).optional() }).optional()).query(({ input }) => getJoinCodeAuditLog(input)),
+    teamReport: adminProcedure.input(z.object({ groupId: z.number().int().positive() })).query(({ input }) => getTeamDetailedReport(input.groupId)),
   }),
 });
