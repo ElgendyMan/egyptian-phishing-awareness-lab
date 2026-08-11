@@ -15,6 +15,7 @@ import Reports from "./pages/Reports";
 import SimulationLanding from "./pages/SimulationLanding";
 import TrainingLab from "./pages/TrainingLab";
 import TrainingTeams from "./pages/TrainingTeams";
+import JoinTrainingTeam from "./pages/JoinTrainingTeam";
 
 function Router() {
   // make sure to consider if you need authentication for certain routes
@@ -22,6 +23,7 @@ function Router() {
     <Switch>
       <Route path={"/training/:code"} component={SimulationLanding} />
       <Route path={"/lab"} component={TrainingLab} />
+      <Route path={"/join-team"} component={JoinTrainingTeam} />
       <Route path={"/"}><DashboardLayout><Dashboard /></DashboardLayout></Route>
       <Route path={"/campaigns"}><DashboardLayout><Campaigns /></DashboardLayout></Route>
       <Route path={"/people"}><DashboardLayout><People /></DashboardLayout></Route>

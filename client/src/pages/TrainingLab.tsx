@@ -1,6 +1,7 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { Progress } from "@/components/ui/progress";
 import { startLogin } from "@/const";
@@ -28,6 +29,7 @@ import {
   ExternalLink,
   Flag,
   Gauge,
+  KeyRound,
   Link2,
   MailWarning,
   MousePointerClick,
@@ -94,6 +96,7 @@ export default function TrainingLab() {
   const [showQuizResults, setShowQuizResults] = useState(false);
   const [remoteStateLoaded, setRemoteStateLoaded] = useState(false);
   const [syncStatus, setSyncStatus] = useState<"idle" | "restoring" | "restored" | "saving" | "saved" | "error">("idle");
+  const [teamCode, setTeamCode] = useState("");
 
   const saveProgressMutation = trpc.training.saveProgress.useMutation({
     onMutate: () => setSyncStatus("saving"),
@@ -120,6 +123,14 @@ export default function TrainingLab() {
       toast.success("تمت إعادة ضبط تقدمك المحفوظ.");
     },
     onError: () => toast.error("تعذر إعادة ضبط التقدم المحفوظ."),
+  });
+  const joinTeamMutation = trpc.training.joinTeam.useMutation({
+    onSuccess: async data => {
+      setTeamCode("");
+      await utils.training.progress.invalidate();
+      toast.success(data.alreadyJoined ? `أنت بالفعل ضمن فريق ${data.team.name}.` : `تم انضمامك لفريق ${data.team.name}.`);
+    },
+    onError: error => toast.error(error.message || "تعذر الانضمام بهذا الرمز."),
   });
 
   useEffect(() => {
@@ -197,6 +208,10 @@ export default function TrainingLab() {
 
       <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 sm:py-10">
         {isAuthenticated && progressQuery.error ? <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950"><span>تعذر استعادة تقدمك المحفوظ حالياً. يمكنك الاستمرار وسنحاول الحفظ عند أي تعديل جديد.</span><Button onClick={() => progressQuery.refetch()} variant="outline" size="sm" className="border-amber-300 bg-white text-amber-900 hover:bg-amber-100">إعادة المحاولة</Button></div> : null}
+        <section className="mb-5 rounded-2xl border border-teal-100 bg-white p-4 shadow-sm sm:flex sm:items-center sm:justify-between sm:gap-5">
+          <div className="flex gap-3"><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-teal-50 text-teal-700"><KeyRound className="h-5 w-5" /></span><div><h2 className="font-black text-slate-900">انضم لفريقك برمز آمن</h2><p className="mt-1 text-xs leading-5 text-slate-500">اطلب الرمز من مدير فريقك فقط. يمكن للمدير إلغاء الرمز أو تحديد صلاحيته وعدد استخداماته.</p></div></div>
+          {isAuthenticated ? <div className="mt-4 flex gap-2 sm:mt-0"><Input value={teamCode} onChange={event => setTeamCode(event.target.value.toUpperCase())} placeholder={progressQuery.data?.team?.name ? `فريقك: ${progressQuery.data.team.name}` : "اكتب رمز الفريق"} maxLength={32} className="h-10 min-w-0 sm:w-52" dir="ltr" /><Button disabled={teamCode.trim().length < 6 || joinTeamMutation.isPending} onClick={() => joinTeamMutation.mutate({ code: teamCode })} className="h-10 shrink-0 bg-teal-700 font-bold hover:bg-teal-800">{joinTeamMutation.isPending ? "جارٍ الانضمام…" : "انضم"}</Button></div> : <Button onClick={() => startLogin()} className="mt-4 bg-teal-700 font-bold hover:bg-teal-800 sm:mt-0">سجّل دخولك للانضمام</Button>}
+        </section>
         <section className="relative overflow-hidden rounded-[2rem] bg-slate-950 px-6 py-8 text-white shadow-2xl shadow-slate-950/15 sm:px-9 sm:py-11">
           <div className="absolute -left-16 -top-16 h-56 w-56 rounded-full bg-teal-400/20 blur-3xl" />
           <div className="absolute -bottom-20 right-1/4 h-56 w-56 rounded-full bg-cyan-400/10 blur-3xl" />

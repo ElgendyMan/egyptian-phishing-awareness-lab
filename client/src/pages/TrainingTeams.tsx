@@ -5,21 +5,35 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { trpc } from "@/lib/trpc";
-import { BarChart3, CheckCircle2, CircleAlert, LockKeyhole, Plus, ShieldCheck, UsersRound } from "lucide-react";
+import { buildTeamsCsv, filterAndSortTeams, type ReadinessFilter, readinessText, type SortOption, type Team } from "@/lib/teamReports";
+import { BarChart3, CheckCircle2, CircleAlert, Copy, Download, FileText, Filter, KeyRound, LockKeyhole, Plus, RotateCcw, Search, ShieldCheck, SlidersHorizontal, UsersRound, X } from "lucide-react";
 import { useMemo, useState } from "react";
+import { toast } from "sonner";
 
-function readinessTone(score: number | null) {
-  if (score === null) return "bg-slate-100 text-slate-600";
-  if (score >= 75) return "bg-emerald-100 text-emerald-800";
-  if (score >= 60) return "bg-amber-100 text-amber-800";
-  return "bg-rose-100 text-rose-800";
+type JoinCode = { id: number; groupId: number; code: string; maxUses: number | null; usedCount: number; expiresAt: Date | null; isActive: boolean };
+
+const readinessClass = (score: number | null) => score === null ? "bg-slate-100 text-slate-600" : score >= 75 ? "bg-emerald-100 text-emerald-800" : score >= 60 ? "bg-amber-100 text-amber-800" : "bg-rose-100 text-rose-800";
+const escapeHtml = (value: string | number | null) => String(value ?? "—").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#039;");
+const expiryText = (date: Date | null) => !date ? "بلا انتهاء" : date.getTime() <= Date.now() ? "منتهي" : `ينتهي ${new Intl.DateTimeFormat("ar-EG", { dateStyle: "medium" }).format(date)}`;
+
+function downloadCsv(teams: Team[]) {
+  const blob = new Blob([buildTeamsCsv(teams)], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `تقرير-جاهزية-الفرق-${new Date().toISOString().slice(0, 10)}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
 }
 
-function readinessText(score: number | null) {
-  if (score === null) return "تجميع محمي";
-  if (score >= 75) return "جاهزية جيدة";
-  if (score >= 60) return "تحتاج تركيز";
-  return "أولوية تدريب";
+function printReport(teams: Team[]) {
+  const popup = window.open("", "_blank");
+  if (!popup) return false;
+  popup.opener = null;
+  const rows = teams.map(team => `<tr><td>${escapeHtml(team.name)}</td><td>${escapeHtml(readinessText(team.averageReadiness))}</td><td>${escapeHtml(team.engagedMemberCount)}</td><td>${escapeHtml(team.averageReadiness === null ? "محمية" : `${team.averageReadiness}%`)}</td><td>${escapeHtml(team.averageQuizScore === null ? "—" : `${team.averageQuizScore}%`)}</td><td>${escapeHtml(team.completionRate === null ? "—" : `${team.completionRate}%`)}</td></tr>`).join("");
+  popup.document.write(`<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>تقرير جاهزية الفرق</title><style>body{font-family:Arial,sans-serif;color:#0f172a;margin:34px}h1{font-size:24px;margin:0 0 8px}.meta{color:#475569;margin:0 0 24px}table{width:100%;border-collapse:collapse;font-size:12px}th{background:#0f766e;color:#fff}th,td{border:1px solid #cbd5e1;padding:10px;text-align:right}tr:nth-child(even){background:#f8fafc}.note{font-size:11px;color:#475569;margin-top:20px}@page{size:A4;margin:18mm}</style></head><body><h1>تقرير جاهزية فرق التوعية</h1><p class="meta">تقرير مجمّع حتى ${escapeHtml(new Intl.DateTimeFormat("ar-EG", { dateStyle: "medium" }).format(new Date()))}</p><table><thead><tr><th>الفريق</th><th>الحالة</th><th>بدأوا التدريب</th><th>متوسط الجاهزية</th><th>متوسط الاختبار</th><th>إتمام الهدف</th></tr></thead><tbody>${rows}</tbody></table><p class="note">يعرض التقرير مؤشرات فريقية مجمعة فقط ولا يشمل درجات أو إجابات أو بيانات شخصية للأفراد.</p><script>window.onload=()=>window.print();</script></body></html>`);
+  popup.document.close();
+  return true;
 }
 
 export default function TrainingTeams() {
@@ -29,69 +43,45 @@ export default function TrainingTeams() {
   const [teamDescription, setTeamDescription] = useState("");
   const [selectedUserId, setSelectedUserId] = useState("");
   const [selectedGroupId, setSelectedGroupId] = useState("");
+  const [codeTeamId, setCodeTeamId] = useState("");
+  const [maxUses, setMaxUses] = useState("25");
+  const [expiresInDays, setExpiresInDays] = useState("7");
+  const [createdCode, setCreatedCode] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<ReadinessFilter>("all");
+  const [sort, setSort] = useState<SortOption>("readiness-desc");
 
-  const refreshOverview = () => utils.training.admin.overview.invalidate();
-  const createTeam = trpc.training.admin.createTeam.useMutation({
-    onSuccess: async () => {
-      setTeamName("");
-      setTeamDescription("");
-      await refreshOverview();
-    },
-  });
-  const assignUser = trpc.training.admin.assignUser.useMutation({
-    onSuccess: async () => {
-      setSelectedUserId("");
-      await refreshOverview();
-    },
-  });
+  const refresh = () => utils.training.admin.overview.invalidate();
+  const createTeam = trpc.training.admin.createTeam.useMutation({ onSuccess: async () => { setTeamName(""); setTeamDescription(""); await refresh(); } });
+  const assignUser = trpc.training.admin.assignUser.useMutation({ onSuccess: async () => { setSelectedUserId(""); await refresh(); } });
+  const createCode = trpc.training.admin.createJoinCode.useMutation({ onSuccess: async data => { setCreatedCode(data.code); toast.success("تم إنشاء رمز الانضمام. شاركه عبر قناة موثوقة."); await refresh(); } });
+  const revokeCode = trpc.training.admin.revokeJoinCode.useMutation({ onSuccess: async () => { toast.success("تم إلغاء رمز الانضمام."); await refresh(); } });
 
-  const teams = overview.data?.teams ?? [];
-  const comparableTeams = teams.filter(team => team.privacyThresholdMet);
-  const highestReadiness = useMemo(() => Math.max(0, ...comparableTeams.map(team => team.averageReadiness ?? 0)), [comparableTeams]);
-  const teamError = createTeam.error?.message ?? assignUser.error?.message;
+  const teams = (overview.data?.teams ?? []) as Team[];
+  const codes = (overview.data?.joinCodes ?? []) as JoinCode[];
+  const comparable = teams.filter(team => team.privacyThresholdMet);
+  const highest = Math.max(0, ...comparable.map(team => team.averageReadiness ?? 0));
+  const filteredTeams = useMemo(() => filterAndSortTeams(teams, { search, filter, sort }), [teams, search, filter, sort]);
+  const error = createTeam.error?.message ?? assignUser.error?.message ?? createCode.error?.message ?? revokeCode.error?.message;
+  const copy = async (code: string) => { try { await navigator.clipboard.writeText(code); toast.success("تم نسخ الرمز."); } catch { toast.error("تعذر النسخ تلقائياً؛ انسخ الرمز يدوياً."); } };
 
-  if (overview.isLoading) {
-    return <div className="flex min-h-[60vh] items-center justify-center text-sm font-bold text-slate-500">جارٍ تحميل مؤشرات الفرق…</div>;
-  }
+  if (overview.isLoading) return <div className="flex min-h-[60vh] items-center justify-center text-sm font-bold text-slate-500">جارٍ تحميل مؤشرات الفرق…</div>;
+  if (overview.error || !overview.data) return <div className="mx-auto max-w-3xl py-10"><Alert variant="destructive"><CircleAlert className="h-4 w-4" /><AlertTitle>لا يمكن فتح لوحة جاهزية الفرق</AlertTitle><AlertDescription>هذه الصفحة متاحة لمدير المنصة فقط. تأكد من صلاحيات حسابك ثم أعد المحاولة.</AlertDescription></Alert></div>;
 
-  if (overview.error || !overview.data) {
-    return <div className="mx-auto max-w-3xl py-10"><Alert variant="destructive"><CircleAlert className="h-4 w-4" /><AlertTitle>لا يمكن فتح لوحة جاهزية الفرق</AlertTitle><AlertDescription>هذه الصفحة متاحة لمدير المنصة فقط. تأكد من صلاحيات حسابك ثم أعد المحاولة.</AlertDescription></Alert></div>;
-  }
+  return <div className="space-y-7" dir="rtl">
+    <section className="relative overflow-hidden rounded-3xl bg-slate-950 px-6 py-8 text-white shadow-xl shadow-slate-900/10 sm:px-8"><div className="absolute -left-12 -top-12 h-48 w-48 rounded-full bg-teal-400/15 blur-3xl" /><div className="relative flex flex-col justify-between gap-6 lg:flex-row lg:items-end"><div><div className="flex items-center gap-2 text-sm font-bold text-teal-300"><BarChart3 className="h-4 w-4" />لوحة جاهزية الفرق</div><h1 className="mt-3 text-3xl font-black sm:text-4xl">قارن الاتجاهات، مش الأشخاص.</h1><p className="mt-3 max-w-2xl text-sm leading-7 text-slate-300">صدّر مؤشرات مجمعة، رتّب الفرق حسب الحاجة، واسمح للمتدربين بالانضمام الذاتي برموز قابلة للإلغاء والانتهاء.</p></div><div className="grid grid-cols-2 gap-3 sm:grid-cols-3"><div className="rounded-2xl border border-white/10 bg-white/10 px-4 py-3"><p className="text-2xl font-black">{teams.length}</p><p className="mt-1 text-xs text-slate-300">فرق مُدارة</p></div><div className="rounded-2xl border border-white/10 bg-white/10 px-4 py-3"><p className="text-2xl font-black">{comparable.length}</p><p className="mt-1 text-xs text-slate-300">قابلة للمقارنة</p></div><div className="hidden rounded-2xl border border-white/10 bg-white/10 px-4 py-3 sm:block"><p className="text-2xl font-black">{highest}%</p><p className="mt-1 text-xs text-slate-300">أعلى جاهزية</p></div></div></div></section>
+    <Alert className="border-teal-100 bg-teal-50 text-teal-950"><LockKeyhole className="h-4 w-4 text-teal-700" /><AlertTitle className="font-black text-teal-900">ضابط الخصوصية نشط</AlertTitle><AlertDescription className="mt-1 leading-6 text-teal-800">{overview.data.privacyNotice}</AlertDescription></Alert>
 
-  return (
-    <div className="space-y-7" dir="rtl">
-      <section className="relative overflow-hidden rounded-3xl bg-slate-950 px-6 py-8 text-white shadow-xl shadow-slate-900/10 sm:px-8">
-        <div className="absolute -left-12 -top-12 h-48 w-48 rounded-full bg-teal-400/15 blur-3xl" />
-        <div className="relative flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
-          <div>
-            <div className="flex items-center gap-2 text-sm font-bold text-teal-300"><BarChart3 className="h-4 w-4" />لوحة جاهزية الفرق</div>
-            <h1 className="mt-3 text-3xl font-black sm:text-4xl">قارن الاتجاهات، مش الأشخاص.</h1>
-            <p className="mt-3 max-w-2xl text-sm leading-7 text-slate-300">البيانات المعروضة مُجمّعة على مستوى الفريق. لا تظهر درجات أو إجابات الأفراد، وتُخفى المقارنة حتى يسجل تقدم ثلاثة متدربين على الأقل.</p>
-          </div>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            <div className="rounded-2xl border border-white/10 bg-white/10 px-4 py-3"><p className="text-2xl font-black">{teams.length}</p><p className="mt-1 text-xs text-slate-300">فرق مُدارة</p></div>
-            <div className="rounded-2xl border border-white/10 bg-white/10 px-4 py-3"><p className="text-2xl font-black">{comparableTeams.length}</p><p className="mt-1 text-xs text-slate-300">فرق قابلة للمقارنة</p></div>
-            <div className="hidden rounded-2xl border border-white/10 bg-white/10 px-4 py-3 sm:block"><p className="text-2xl font-black">{highestReadiness}%</p><p className="mt-1 text-xs text-slate-300">أعلى جاهزية</p></div>
-          </div>
-        </div>
-      </section>
+    <section className="grid gap-5 xl:grid-cols-3"><Card className="border-slate-100 shadow-sm"><CardHeader><CardTitle className="flex items-center gap-2 text-lg font-black"><Plus className="h-5 w-5 text-teal-700" />إنشاء فريق</CardTitle></CardHeader><CardContent className="space-y-3"><Input value={teamName} onChange={event => setTeamName(event.target.value)} placeholder="مثال: فريق الدعم الفني" maxLength={120} /><Input value={teamDescription} onChange={event => setTeamDescription(event.target.value)} placeholder="وصف مختصر اختياري" maxLength={600} /><Button disabled={teamName.trim().length < 3 || createTeam.isPending} onClick={() => createTeam.mutate({ name: teamName, description: teamDescription.trim() || undefined })} className="w-full bg-teal-700 font-bold hover:bg-teal-800">{createTeam.isPending ? "جارٍ الإنشاء…" : "إنشاء الفريق"}</Button></CardContent></Card>
+      <Card className="border-slate-100 shadow-sm"><CardHeader><CardTitle className="flex items-center gap-2 text-lg font-black"><UsersRound className="h-5 w-5 text-violet-700" />إسناد يدوي اختياري</CardTitle></CardHeader><CardContent className="space-y-3"><select value={selectedUserId} onChange={event => setSelectedUserId(event.target.value)} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"><option value="">اختر مستخدماً</option>{overview.data.users.map(user => <option key={user.userId} value={String(user.userId)}>{user.displayName}{user.groupId ? " — له فريق" : ""}</option>)}</select><select value={selectedGroupId} onChange={event => setSelectedGroupId(event.target.value)} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"><option value="">اختر فريقاً</option>{teams.map(team => <option key={team.groupId} value={String(team.groupId)}>{team.name}</option>)}</select><Button disabled={!selectedUserId || !selectedGroupId || assignUser.isPending} onClick={() => assignUser.mutate({ userId: Number(selectedUserId), groupId: Number(selectedGroupId) })} className="w-full bg-violet-700 font-bold hover:bg-violet-800">{assignUser.isPending ? "جارٍ الإسناد…" : "حفظ الإسناد"}</Button></CardContent></Card>
+      <Card className="border-slate-100 shadow-sm"><CardHeader><CardTitle className="flex items-center gap-2 text-lg font-black"><KeyRound className="h-5 w-5 text-amber-700" />إنشاء رمز انضمام</CardTitle></CardHeader><CardContent className="space-y-3"><select value={codeTeamId} onChange={event => setCodeTeamId(event.target.value)} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"><option value="">اختر الفريق</option>{teams.map(team => <option key={team.groupId} value={String(team.groupId)}>{team.name}</option>)}</select><div className="grid grid-cols-2 gap-2"><Input inputMode="numeric" value={maxUses} onChange={event => setMaxUses(event.target.value)} placeholder="حد الاستخدام" /><Input inputMode="numeric" value={expiresInDays} onChange={event => setExpiresInDays(event.target.value)} placeholder="الصلاحية بالأيام" /></div><Button disabled={!codeTeamId || createCode.isPending} onClick={() => createCode.mutate({ groupId: Number(codeTeamId), maxUses: maxUses ? Number(maxUses) : undefined, expiresInDays: expiresInDays ? Number(expiresInDays) : undefined })} className="w-full bg-amber-600 font-bold hover:bg-amber-700">{createCode.isPending ? "جارٍ الإنشاء…" : "إنشاء رمز آمن"}</Button>{createdCode ? <div className="rounded-xl border border-amber-200 bg-amber-50 p-3"><p className="text-xs font-bold text-amber-900">رمز جديد — شاركه عبر قناة موثوقة</p><div className="mt-2 flex items-center justify-between gap-2" dir="ltr"><code className="select-all rounded bg-white px-2 py-1 font-bold text-slate-800">{createdCode}</code><Button onClick={() => copy(createdCode)} variant="ghost" size="icon"><Copy className="h-4 w-4" /></Button></div></div> : null}</CardContent></Card></section>
+    {error ? <Alert variant="destructive"><CircleAlert className="h-4 w-4" /><AlertTitle>تعذر حفظ التعديل</AlertTitle><AlertDescription>{error}</AlertDescription></Alert> : null}
 
-      <Alert className="border-teal-100 bg-teal-50 text-teal-950"><LockKeyhole className="h-4 w-4 text-teal-700" /><AlertTitle className="font-black text-teal-900">ضابط الخصوصية نشط</AlertTitle><AlertDescription className="mt-1 leading-6 text-teal-800">{overview.data.privacyNotice}</AlertDescription></Alert>
-
-      <section className="grid gap-5 lg:grid-cols-2">
-        <Card className="border-slate-100 shadow-sm"><CardHeader><CardTitle className="flex items-center gap-2 text-lg font-black"><Plus className="h-5 w-5 text-teal-700" />إنشاء فريق تدريبي</CardTitle></CardHeader><CardContent><div className="space-y-3"><Input value={teamName} onChange={event => setTeamName(event.target.value)} placeholder="مثال: فريق الدعم الفني" maxLength={120} /><Input value={teamDescription} onChange={event => setTeamDescription(event.target.value)} placeholder="وصف مختصر اختياري" maxLength={600} /><Button disabled={teamName.trim().length < 3 || createTeam.isPending} onClick={() => createTeam.mutate({ name: teamName, description: teamDescription.trim() || undefined })} className="w-full bg-teal-700 font-bold hover:bg-teal-800">{createTeam.isPending ? "جارٍ الإنشاء…" : "إنشاء الفريق"}</Button></div></CardContent></Card>
-        <Card className="border-slate-100 shadow-sm"><CardHeader><CardTitle className="flex items-center gap-2 text-lg font-black"><UsersRound className="h-5 w-5 text-violet-700" />إسناد متدرب لفريق</CardTitle></CardHeader><CardContent><div className="space-y-3"><select value={selectedUserId} onChange={event => setSelectedUserId(event.target.value)} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring"><option value="">اختر مستخدماً مسجلاً</option>{overview.data.users.map(user => <option key={user.userId} value={String(user.userId)}>{user.displayName}{user.groupId ? " — له فريق حالياً" : ""}</option>)}</select><select value={selectedGroupId} onChange={event => setSelectedGroupId(event.target.value)} className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring"><option value="">اختر فريقاً</option>{teams.map(team => <option key={team.groupId} value={String(team.groupId)}>{team.name}</option>)}</select><Button disabled={!selectedUserId || !selectedGroupId || assignUser.isPending} onClick={() => assignUser.mutate({ userId: Number(selectedUserId), groupId: Number(selectedGroupId) })} className="w-full bg-violet-700 font-bold hover:bg-violet-800">{assignUser.isPending ? "جارٍ الإسناد…" : "حفظ الإسناد"}</Button></div></CardContent></Card>
-      </section>
-
-      {teamError ? <Alert variant="destructive"><CircleAlert className="h-4 w-4" /><AlertTitle>تعذر حفظ التعديل</AlertTitle><AlertDescription>{teamError}</AlertDescription></Alert> : null}
-
-      <section className="grid gap-5 xl:grid-cols-2">
-        {teams.map(team => <Card key={team.groupId} className="border-slate-100 shadow-sm"><CardContent className="p-5 sm:p-6"><div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-xl font-black text-slate-950">{team.name}</h2><p className="mt-1 min-h-5 text-xs text-slate-500">{team.description || "لا يوجد وصف للفريق."}</p></div><Badge className={readinessTone(team.averageReadiness)}>{readinessText(team.averageReadiness)}</Badge></div><div className="mt-6 grid grid-cols-3 gap-3"><div className="rounded-2xl bg-slate-50 p-3"><p className="text-xl font-black text-slate-900">{team.trainingMemberCount}</p><p className="mt-1 text-[11px] text-slate-500">مُسندون</p></div><div className="rounded-2xl bg-slate-50 p-3"><p className="text-xl font-black text-slate-900">{team.engagedMemberCount}</p><p className="mt-1 text-[11px] text-slate-500">بدؤوا التدريب</p></div><div className="rounded-2xl bg-slate-50 p-3"><p className="text-xl font-black text-slate-900">{team.privacyThresholdMet ? `${team.completionRate}%` : "—"}</p><p className="mt-1 text-[11px] text-slate-500">إتمام الهدف</p></div></div>{team.privacyThresholdMet ? <div className="mt-5"><div className="flex items-center justify-between text-sm"><span className="font-bold text-slate-700">متوسط الجاهزية</span><span className="font-black text-teal-700">{team.averageReadiness}%</span></div><Progress value={team.averageReadiness ?? 0} className="mt-2 h-2 bg-slate-100 [&>div]:bg-teal-600" /><div className="mt-4 grid grid-cols-3 gap-2 text-center"><div className="rounded-xl bg-teal-50 p-2"><p className="font-black text-teal-800">{team.averageQuizScore}%</p><p className="mt-1 text-[10px] text-teal-700">اختبار</p></div><div className="rounded-xl bg-violet-50 p-2"><p className="font-black text-violet-800">{team.averageScenarioCorrect}/3</p><p className="mt-1 text-[10px] text-violet-700">محاكاة</p></div><div className="rounded-xl bg-amber-50 p-2"><p className="font-black text-amber-800">{team.achievementCount}</p><p className="mt-1 text-[10px] text-amber-700">إنجازات</p></div></div></div> : <div className="mt-5 rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-4 text-sm leading-6 text-slate-600"><LockKeyhole className="mb-2 h-4 w-4 text-slate-500" />تحتاج هذه المجموعة إلى ثلاثة متدربين ذوي تقدم محفوظ لفتح المؤشرات المقارنة.</div>}<div className="mt-5 flex gap-2 rounded-2xl bg-slate-50 p-3"><ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-teal-700" /><p className="text-xs leading-6 text-slate-600">{team.recommendation}</p></div></CardContent></Card>)}
-      </section>
-
-      {!teams.length ? <Card className="border-dashed border-slate-200"><CardContent className="py-12 text-center"><UsersRound className="mx-auto h-8 w-8 text-slate-300" /><h2 className="mt-4 font-black text-slate-800">أنشئ أول فريق تدريبي</h2><p className="mt-2 text-sm text-slate-500">بعد إنشاء الفريق، اسند له مستخدمين مسجلين ثم تظهر النتائج المجمعة تلقائياً عند بدء التدريب.</p></CardContent></Card> : null}
-
-      <div className="flex items-center gap-2 text-xs text-slate-500"><CheckCircle2 className="h-4 w-4 text-emerald-600" />لا توجد درجات فردية أو إجابات أو أسماء متدربين داخل بطاقات المقارنة.</div>
-    </div>
-  );
+    <section className="rounded-3xl border border-slate-100 bg-white p-4 shadow-sm sm:p-5"><div className="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between"><div><div className="flex items-center gap-2 text-sm font-black text-slate-900"><SlidersHorizontal className="h-4 w-4 text-teal-700" />تصفية وفرز متقدم</div><p className="mt-1 text-xs text-slate-500">النتائج المصدرة تطابق الفرق الظاهرة بعد التصفية.</p></div><div className="grid gap-2 sm:grid-cols-4"><label className="relative sm:col-span-2"><Search className="absolute right-3 top-3 h-4 w-4 text-slate-400" /><Input value={search} onChange={event => setSearch(event.target.value)} className="pr-9" placeholder="ابحث باسم الفريق أو الوصف" /></label><select value={filter} onChange={event => setFilter(event.target.value as ReadinessFilter)} className="h-10 rounded-md border border-input bg-background px-3 text-sm"><option value="all">كل المستويات</option><option value="ready">جاهزية جيدة</option><option value="needs-focus">تحتاج تركيز</option><option value="priority">أولوية تدريب</option><option value="protected">تجميع محمي</option></select><select value={sort} onChange={event => setSort(event.target.value as SortOption)} className="h-10 rounded-md border border-input bg-background px-3 text-sm"><option value="readiness-desc">الأعلى جاهزية</option><option value="readiness-asc">الأقل جاهزية</option><option value="engagement-desc">الأكثر تفاعلاً</option><option value="name-asc">الاسم أ–ي</option></select></div></div><div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4"><p className="text-sm font-bold text-slate-600">{filteredTeams.length} فريق مطابق للتصفية</p><div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => { setSearch(""); setFilter("all"); setSort("readiness-desc"); }} className="font-bold"><RotateCcw className="ml-2 h-4 w-4" />إعادة ضبط</Button><Button disabled={!filteredTeams.length} onClick={() => { downloadCsv(filteredTeams); toast.success("تم تنزيل CSV بالتصفية الحالية."); }} className="bg-teal-700 font-bold hover:bg-teal-800"><Download className="ml-2 h-4 w-4" />تنزيل CSV</Button><Button disabled={!filteredTeams.length} onClick={() => printReport(filteredTeams) ? toast.success("تم فتح نسخة قابلة للطباعة؛ يمكنك اختيار «حفظ كـ PDF» من المتصفح.") : toast.error("السماح بالنوافذ المنبثقة مطلوب للطباعة.")} variant="outline" className="font-bold"><FileText className="ml-2 h-4 w-4" />طباعة التقرير</Button></div></div></section>
+    <section className="grid gap-5 xl:grid-cols-2">{filteredTeams.map(team => <Card key={team.groupId} className="border-slate-100 shadow-sm"><CardContent className="p-5 sm:p-6"><div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-xl font-black text-slate-950">{team.name}</h2><p className="mt-1 text-xs text-slate-500">{team.description || "لا يوجد وصف للفريق."}</p></div><Badge className={readinessClass(team.averageReadiness)}>{readinessText(team.averageReadiness)}</Badge></div><div className="mt-6 grid grid-cols-3 gap-3"><div className="rounded-2xl bg-slate-50 p-3"><p className="text-xl font-black">{team.trainingMemberCount}</p><p className="mt-1 text-[11px] text-slate-500">مُسندون</p></div><div className="rounded-2xl bg-slate-50 p-3"><p className="text-xl font-black">{team.engagedMemberCount}</p><p className="mt-1 text-[11px] text-slate-500">بدؤوا التدريب</p></div><div className="rounded-2xl bg-slate-50 p-3"><p className="text-xl font-black">{team.privacyThresholdMet ? `${team.completionRate}%` : "—"}</p><p className="mt-1 text-[11px] text-slate-500">إتمام الهدف</p></div></div>{team.privacyThresholdMet ? <div className="mt-5"><div className="flex items-center justify-between text-sm"><span className="font-bold text-slate-700">متوسط الجاهزية</span><span className="font-black text-teal-700">{team.averageReadiness}%</span></div><Progress value={team.averageReadiness ?? 0} className="mt-2 h-2 bg-slate-100 [&>div]:bg-teal-600" /><div className="mt-4 grid grid-cols-3 gap-2 text-center"><div className="rounded-xl bg-teal-50 p-2"><p className="font-black text-teal-800">{team.averageQuizScore}%</p><p className="mt-1 text-[10px] text-teal-700">اختبار</p></div><div className="rounded-xl bg-violet-50 p-2"><p className="font-black text-violet-800">{team.averageScenarioCorrect}/3</p><p className="mt-1 text-[10px] text-violet-700">محاكاة</p></div><div className="rounded-xl bg-amber-50 p-2"><p className="font-black text-amber-800">{team.achievementCount}</p><p className="mt-1 text-[10px] text-amber-700">إنجازات</p></div></div></div> : <div className="mt-5 rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-4 text-sm leading-6 text-slate-600"><LockKeyhole className="mb-2 h-4 w-4 text-slate-500" />تحتاج المجموعة لثلاثة متدربين ذوي تقدم محفوظ لفتح المؤشرات المقارنة.</div>}<div className="mt-5 flex gap-2 rounded-2xl bg-slate-50 p-3"><ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-teal-700" /><p className="text-xs leading-6 text-slate-600">{team.recommendation}</p></div></CardContent></Card>)}</section>
+    {teams.length > 0 && !filteredTeams.length ? <Card className="border-dashed border-slate-200"><CardContent className="py-12 text-center"><Filter className="mx-auto h-8 w-8 text-slate-300" /><h2 className="mt-4 font-black text-slate-800">لا توجد فرق مطابقة</h2><p className="mt-2 text-sm text-slate-500">غيّر الفلاتر أو أعد ضبطها لعرض كل الفرق.</p></CardContent></Card> : null}
+    {!teams.length ? <Card className="border-dashed border-slate-200"><CardContent className="py-12 text-center"><UsersRound className="mx-auto h-8 w-8 text-slate-300" /><h2 className="mt-4 font-black text-slate-800">أنشئ أول فريق تدريبي</h2><p className="mt-2 text-sm text-slate-500">بعد الإنشاء، أصدر رمز انضمام ليتمكن المتدربون من الالتحاق بأنفسهم.</p></CardContent></Card> : null}
+    {codes.length ? <section><div className="mb-3 flex items-center gap-2 text-sm font-black text-slate-800"><KeyRound className="h-4 w-4 text-amber-700" />رموز الانضمام</div><div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">{codes.slice(0, 9).map(code => { const team = teams.find(item => item.groupId === code.groupId); const usable = code.isActive && (!code.expiresAt || code.expiresAt.getTime() > Date.now()) && (code.maxUses === null || code.usedCount < code.maxUses); return <Card key={code.id} className="border-slate-100 shadow-sm"><CardContent className="p-4"><div className="flex items-start justify-between gap-3"><div><p className="text-sm font-black text-slate-800">{team?.name ?? "فريق محذوف"}</p><p className="mt-1 text-xs text-slate-500">{code.maxUses === null ? "استخدامات مفتوحة" : `${code.usedCount}/${code.maxUses} استخدام`} · {expiryText(code.expiresAt)}</p></div><Badge className={usable ? "border-0 bg-emerald-100 text-emerald-800" : "border-0 bg-slate-100 text-slate-600"}>{usable ? "نشط" : "غير متاح"}</Badge></div><div className="mt-3 flex items-center justify-between gap-2" dir="ltr"><code className="select-all rounded bg-slate-50 px-2 py-1 text-xs font-bold text-slate-800">{code.code}</code><div className="flex gap-1"><Button onClick={() => copy(code.code)} variant="ghost" size="icon" className="h-8 w-8"><Copy className="h-4 w-4" /></Button>{code.isActive ? <Button disabled={revokeCode.isPending} onClick={() => revokeCode.mutate({ codeId: code.id })} variant="ghost" size="icon" className="h-8 w-8 text-rose-700 hover:bg-rose-50 hover:text-rose-800"><X className="h-4 w-4" /></Button> : null}</div></div></CardContent></Card>; })}</div></section> : null}
+    <div className="flex items-center gap-2 text-xs text-slate-500"><CheckCircle2 className="h-4 w-4 text-emerald-600" />التصدير يعرض مؤشرات فرق مجمعة فقط؛ لا توجد درجات أو إجابات أو أسماء متدربين في التقرير.</div>
+  </div>;
 }

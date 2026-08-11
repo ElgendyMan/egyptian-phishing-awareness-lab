@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, lt, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import { nanoid } from "nanoid";
 import {
@@ -12,11 +12,13 @@ import {
   participants,
   simulationEvents,
   trainingAchievements,
+  trainingTeamJoinCodes,
   trainingProgress,
   trainingTeamMemberships,
   users,
 } from "../drizzle/schema";
 import { ENV } from "./_core/env";
+import { getTrainingJoinCodeAvailability, joinCodeFailureMessage } from "./trainingJoinCodes";
 
 let _db: ReturnType<typeof drizzle> | null = null;
 
@@ -281,12 +283,13 @@ export function summarizeTrainingTeams(input: TrainingTeamSummaryInput) {
 
 export async function getTrainingAdminOverview() {
   const db = await requireDb();
-  const [groups, memberships, progressRows, achievements, userRows] = await Promise.all([
+  const [groups, memberships, progressRows, achievements, userRows, joinCodeRows] = await Promise.all([
     db.select().from(participantGroups),
     db.select({ groupId: trainingTeamMemberships.groupId, userId: trainingTeamMemberships.userId }).from(trainingTeamMemberships),
     db.select({ userId: trainingProgress.userId, readiness: trainingProgress.readiness, quizScore: trainingProgress.quizScore, scenarioCorrect: trainingProgress.scenarioCorrect }).from(trainingProgress),
     db.select({ userId: trainingAchievements.userId }).from(trainingAchievements),
     db.select({ id: users.id, name: users.name, role: users.role }).from(users),
+    db.select().from(trainingTeamJoinCodes).orderBy(desc(trainingTeamJoinCodes.createdAt)),
   ]);
   const teams = summarizeTrainingTeams({ groups, memberships, progressRows, achievements });
   const teamByUserId = new Map(memberships.map(member => [member.userId, member.groupId]));
@@ -296,6 +299,16 @@ export async function getTrainingAdminOverview() {
       userId: user.id,
       displayName: user.name?.trim() || `مستخدم #${user.id}`,
       groupId: teamByUserId.get(user.id) ?? null,
+    })),
+    joinCodes: joinCodeRows.map(item => ({
+      id: item.id,
+      groupId: item.groupId,
+      code: item.code,
+      maxUses: item.maxUses,
+      usedCount: item.usedCount,
+      expiresAt: item.expiresAt,
+      isActive: item.isActive,
+      createdAt: item.createdAt,
     })),
     privacyNotice: "لا تعرض هذه اللوحة نتائج الأفراد؛ تظهر مؤشرات الفريق فقط بعد وجود ثلاثة متدربين لديهم تقدم مسجل على الأقل.",
   };
@@ -315,6 +328,61 @@ export async function assignUserToTrainingTeam(input: { userId: number; groupId:
   if (!userRows[0] || userRows[0].role === "admin") throw new Error("المستخدم المحدد غير متاح للإسناد إلى فريق تدريبي.");
   await db.insert(trainingTeamMemberships).values(input).onDuplicateKeyUpdate({ set: { groupId: input.groupId } });
   return { success: true } as const;
+}
+
+export async function createTrainingTeamJoinCode(input: { groupId: number; createdByUserId: number; maxUses?: number; expiresAt?: Date }) {
+  const db = await requireDb();
+  const [group] = await db.select({ id: participantGroups.id }).from(participantGroups).where(eq(participantGroups.id, input.groupId)).limit(1);
+  if (!group) throw new Error("الفريق المحدد غير موجود.");
+
+  const code = nanoid(12).toUpperCase();
+  await db.insert(trainingTeamJoinCodes).values({
+    groupId: input.groupId,
+    code,
+    maxUses: input.maxUses ?? null,
+    expiresAt: input.expiresAt ?? null,
+    createdByUserId: input.createdByUserId,
+  });
+  return { code };
+}
+
+export async function revokeTrainingTeamJoinCode(input: { codeId: number }) {
+  const db = await requireDb();
+  await db.update(trainingTeamJoinCodes).set({ isActive: false }).where(eq(trainingTeamJoinCodes.id, input.codeId));
+  return { success: true } as const;
+}
+
+export async function joinTrainingTeamWithCode(input: { userId: number; code: string }) {
+  const db = await requireDb();
+  const normalizedCode = input.code.trim().toUpperCase();
+  if (!normalizedCode) throw new Error("اكتب رمز الانضمام أولاً.");
+
+  return db.transaction(async tx => {
+    const [joinCode] = await tx.select().from(trainingTeamJoinCodes).where(eq(trainingTeamJoinCodes.code, normalizedCode)).limit(1);
+    if (!joinCode) throw new Error("رمز الانضمام غير صالح أو تم إلغاؤه.");
+    const now = new Date();
+    const availability = getTrainingJoinCodeAvailability(joinCode, now);
+    if (!availability.usable) throw new Error(joinCodeFailureMessage(availability.reason));
+
+    const [team] = await tx.select({ id: participantGroups.id, name: participantGroups.name }).from(participantGroups).where(eq(participantGroups.id, joinCode.groupId)).limit(1);
+    if (!team) throw new Error("الفريق المرتبط بهذا الرمز لم يعد متاحاً.");
+
+    const [membership] = await tx.select().from(trainingTeamMemberships).where(eq(trainingTeamMemberships.userId, input.userId)).limit(1);
+    if (membership?.groupId === team.id) return { success: true as const, alreadyJoined: true, team };
+
+    const atomicAvailability = [
+      eq(trainingTeamJoinCodes.id, joinCode.id),
+      eq(trainingTeamJoinCodes.isActive, true),
+      or(isNull(trainingTeamJoinCodes.expiresAt), gt(trainingTeamJoinCodes.expiresAt, now)),
+      ...(joinCode.maxUses === null ? [] : [lt(trainingTeamJoinCodes.usedCount, joinCode.maxUses)]),
+    ];
+    const result = await tx.update(trainingTeamJoinCodes).set({ usedCount: sql`${trainingTeamJoinCodes.usedCount} + 1` }).where(and(...atomicAvailability));
+    const rawResult = (Array.isArray(result) ? result[0] : result) as { affectedRows?: number };
+    if (!rawResult.affectedRows) throw new Error("رمز الانضمام لم يعد متاحاً. جرّب رمزاً آخر.");
+
+    await tx.insert(trainingTeamMemberships).values({ userId: input.userId, groupId: team.id }).onDuplicateKeyUpdate({ set: { groupId: team.id } });
+    return { success: true as const, alreadyJoined: false, team };
+  });
 }
 
 export async function getAwarenessSnapshot() {

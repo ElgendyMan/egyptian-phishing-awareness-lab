@@ -40,6 +40,26 @@ export const trainingTeamMemberships = mysqlTable(
   }),
 );
 
+/** Opaque, revocable codes allow signed-in learners to join a training team themselves. */
+export const trainingTeamJoinCodes = mysqlTable(
+  "trainingTeamJoinCodes",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    groupId: int("groupId").notNull(),
+    code: varchar("code", { length: 32 }).notNull().unique(),
+    maxUses: int("maxUses"),
+    usedCount: int("usedCount").default(0).notNull(),
+    expiresAt: timestamp("expiresAt"),
+    isActive: boolean("isActive").default(true).notNull(),
+    createdByUserId: int("createdByUserId").notNull(),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+  },
+  table => ({
+    groupIdx: index("training_join_code_group_idx").on(table.groupId),
+    activeIdx: index("training_join_code_active_idx").on(table.isActive),
+  }),
+);
+
 /** Persistent learner state; answers are limited to the safe in-product training exercises. */
 export const trainingProgress = mysqlTable(
   "trainingProgress",
