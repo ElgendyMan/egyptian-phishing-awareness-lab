@@ -67,6 +67,16 @@ describe("training admin overview", () => {
       teams: [],
       users: [],
       privacyNotice: "لا تُعرض نتائج الأفراد؛ تظهر مؤشرات الفرق فقط بعد وجود ثلاثة متدربين لديهم تقدم مسجل على الأقل.",
+      plan: {
+        id: "free_trial",
+        label: "Free Trial",
+        description: "تجربة عملية لفريق واحد قبل التوسع.",
+        maxTeams: 1,
+        maxLearnersPerTeam: 10,
+        maxActiveJoinCodesPerTeam: 2,
+        reports: "basic",
+        includes: ["فريق واحد", "حتى 10 متدربين", "مختبر التوعية كامل", "تقرير فريق أساسي"],
+      },
     });
     expect(getTrainingAdminOverview).toHaveBeenCalledOnce();
   });

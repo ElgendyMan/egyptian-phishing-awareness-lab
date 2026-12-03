@@ -28,7 +28,7 @@ import { DashboardLayoutSkeleton } from './DashboardLayoutSkeleton';
 import { Button } from "./ui/button";
 
 const menuItems = [
-  { icon: LayoutDashboard, label: "لوحة المتابعة", path: "/" },
+  { icon: LayoutDashboard, label: "لوحة المتابعة", path: "/dashboard" },
   { icon: ShieldAlert, label: "الحملات", path: "/campaigns" },
   { icon: Users, label: "المجموعات", path: "/people" },
   { icon: Flag, label: "التقارير", path: "/reports" },

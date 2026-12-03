@@ -201,7 +201,7 @@ export default function TrainingLab() {
           </Link>
           <div className="flex items-center gap-2">
             {isAuthenticated ? <Badge variant="secondary" className={cn("hidden border-0 px-3 py-1 sm:inline-flex", syncStatus === "error" ? "bg-rose-50 text-rose-800" : "bg-teal-50 text-teal-800")}><BadgeCheck className="ml-1.5 h-3.5 w-3.5" />{syncStatus === "restoring" ? "جارٍ استعادة تقدمك" : syncStatus === "saving" ? "جارٍ حفظ تقدمك" : syncStatus === "error" ? "تعذر مزامنة التقدم" : syncStatus === "restored" ? "تمت استعادة تقدمك" : syncStatus === "saved" ? "تم حفظ تقدمك" : progressQuery.data?.team?.name ?? "تقدمك محفوظ بحسابك"}</Badge> : <Button onClick={() => startLogin()} variant="outline" size="sm" className="hidden border-teal-200 text-teal-800 sm:inline-flex">سجّل دخولك للحفظ الدائم</Button>}
-            <Link href="/"><Button variant="ghost" size="sm" className="font-bold text-slate-600">لوحة الإدارة<ChevronLeft className="mr-1 h-4 w-4" /></Button></Link>
+            <Link href="/dashboard"><Button variant="ghost" size="sm" className="font-bold text-slate-600">لوحة الإدارة<ChevronLeft className="mr-1 h-4 w-4" /></Button></Link>
           </div>
         </div>
       </header>

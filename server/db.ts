@@ -21,6 +21,7 @@ import { ENV } from "./_core/env";
 import { getTrainingJoinCodeAvailability, joinCodeFailureMessage } from "./trainingJoinCodes";
 import { findExpiringJoinCodes } from "./joinCodeExpiryAlerts";
 import { normalizeTeamReportPeriod, type TeamReportPeriodInput } from "./teamReportRange";
+import { currentTrainingPlan } from "./trainingPlans";
 
 let _db: ReturnType<typeof drizzle> | null = null;
 
@@ -473,6 +474,9 @@ export async function joinTrainingTeamWithCode(input: { userId: number; code: st
 
     const [membership] = await tx.select().from(trainingTeamMemberships).where(eq(trainingTeamMemberships.userId, input.userId)).limit(1);
     if (membership?.groupId === team.id) return { success: true as const, alreadyJoined: true, team, joinCodeId: joinCode.id };
+
+    const teamMemberships = await tx.select({ id: trainingTeamMemberships.id }).from(trainingTeamMemberships).where(eq(trainingTeamMemberships.groupId, team.id));
+    if (teamMemberships.length >= currentTrainingPlan().maxLearnersPerTeam) throw new Error(`الفريق وصل إلى الحد الأقصى للمتدربين في خطة ${currentTrainingPlan().label}.`);
 
     const atomicAvailability = [
       eq(trainingTeamJoinCodes.id, joinCode.id),
